@@ -1,17 +1,18 @@
-# SQL Notes: Lessons 1 to 7
+# SQL Notes: Lessons 1 to 11
 
-| #   | Lesson                                                      | One-line idea                                               |
-| --- | ----------------------------------------------------------- | ----------------------------------------------------------- |
-| 1   | [Databases and tables](#lesson-1-databases-and-tables)      | Data lives in tables made of rows and columns               |
-| 2   | [SELECT: picking columns](#lesson-2-select-picking-columns) | Choose, rename, calculate and de-duplicate columns          |
-| 3   | [WHERE: filtering rows](#lesson-3-where-filtering-rows)     | Keep only the rows you want                                 |
-| 4   | [ORDER BY and LIMIT](#lesson-4-order-by-and-limit)          | Sort the rows and take only some of them                    |
-| 5   | [Functions and CASE](#lesson-5-functions-and-case)          | Change values row by row, and write if-then logic           |
-| 6   | [Aggregate functions](#lesson-6-aggregate-functions)        | Turn many rows into one number                              |
-| 7   | [GROUP BY and HAVING](#lesson-7-group-by-and-having)        | One summary row per group, and filter the groups            |
-| 8   | [How a query runs](#lesson-8-how-a-query-runs)              | The order you write clauses in is not the order they run in |
-
-At the end there is a [one-page cheat sheet](#cheat-sheet-lessons-1-to-7).
+| #   | Lesson                                                            | One-line idea                                                        |
+| --- | ----------------------------------------------------------------- | -------------------------------------------------------------------- |
+| 1   | [Databases and tables](#lesson-1-databases-and-tables)            | Data lives in tables made of rows and columns                        |
+| 2   | [SELECT: picking columns](#lesson-2-select-picking-columns)       | Choose, rename, calculate and de-duplicate columns                   |
+| 3   | [WHERE: filtering rows](#lesson-3-where-filtering-rows)           | Keep only the rows you want                                          |
+| 4   | [ORDER BY and LIMIT](#lesson-4-order-by-and-limit)                | Sort the rows and take only some of them                             |
+| 5   | [Functions and CASE](#lesson-5-functions-and-case)                | Change values row by row, and write if-then logic                    |
+| 6   | [Aggregate functions](#lesson-6-aggregate-functions)              | Turn many rows into one number                                       |
+| 7   | [GROUP BY and HAVING](#lesson-7-group-by-and-having)              | One summary row per group, and filter the groups                     |
+| 8   | [How a query runs](#lesson-8-how-a-query-runs)                    | The order you write clauses in is not the order they run in          |
+| 9   | [JOINs](#lesson-9-joins)                                          | Combine rows from two tables: INNER, LEFT, RIGHT, FULL and CROSS     |
+| 10  | [Self joins and anti joins](#lesson-10-self-joins-and-anti-joins) | Join a table to itself, find what is missing, join on ranges         |
+| 11  | [UNION, INTERSECT, EXCEPT](#lesson-11-union-intersect-except)     | Stack results on top of each other, or find what they share or don't |
 
 ---
 
@@ -1713,3 +1714,855 @@ Drawing the pipeline on a whiteboard is one of the fastest ways to show you **un
 - Thinking DISTINCT runs before WHERE. It runs on the final output rows, after SELECT.
 
 ---
+
+## Lesson 9: JOINs
+
+### The idea in simple words
+
+Good databases **split data into separate tables** so nothing is stored twice. The `employees` table doesn't store "Engineering, Bengaluru" in every row; it only stores `dept_id = 1`, and the `departments` table says what 1 means.
+
+That's tidy, but when you want "each employee **with their department name**", the data is in two places. **JOIN puts it back together.** You tell it which rows belong together using `ON`.
+
+```
+ employees                         departments
+ +-------------+---------+         +---------+-------------+
+ | name        | dept_id |         | dept_id | dept_name   |
+ +-------------+---------+         +---------+-------------+
+ | Asha Rao    |    1    | ------> |    1    | Engineering |
+ | Priya Nair  |    2    | ------> |    2    | Sales       |
+ | Kiran Das   |    3    | ------> |    3    | Marketing   |
+ | Rohan Joshi |    4    | ------> |    4    | HR          |
+ | Ananya Bose |  NULL   |  (none) |    5    | Legal       |  <- nobody points here
+ +-------------+---------+         +---------+-------------+
+
+          ON e.dept_id = d.dept_id   ("these rows go together")
+```
+
+Keep two "loners" in mind for this whole lesson:
+
+- **Ananya** is an employee with **no department** (dept_id NULL).
+- **Legal** is a department with **no employees**.
+
+Each kind of JOIN is really just a rule about **what to do with the loners**.
+
+### Syntax
+
+```sql
+SELECT a.col, b.col
+FROM table_a a                      -- "a" is a short alias for table_a
+[INNER | LEFT | RIGHT | FULL OUTER | CROSS] JOIN table_b b
+  ON a.key = b.key;                 -- how rows match
+```
+
+- Aliases (`e`, `d`) save typing: `e.name` means "the name column of employees".
+- When both tables call the column by the same name, you can write `USING (dept_id)` instead of `ON e.dept_id = d.dept_id`.
+
+### The five joins in one picture
+
+![The five joins as Venn diagrams: INNER keeps only the overlap, LEFT keeps all of the left circle, RIGHT keeps all of the right circle, FULL OUTER keeps both circles, and CROSS JOIN pairs every row with every row](images/joins-venn.svg)
+
+The left circle is `employees`, the right circle is `departments`, and the overlap is the rows that match on `dept_id`. Shaded parts are kept in the result.
+
+| Join                          | Keeps                                   | Loner columns                       |
+| ----------------------------- | --------------------------------------- | ----------------------------------- |
+| `INNER JOIN` (or just `JOIN`) | only pairs that match on **both** sides | loners are dropped                  |
+| `LEFT JOIN`                   | **every row of the left** table         | right side's columns become NULL    |
+| `RIGHT JOIN`                  | **every row of the right** table        | left side's columns become NULL     |
+| `FULL OUTER JOIN`             | **everything from both** sides          | NULL on whichever side has no match |
+| `CROSS JOIN`                  | every left row × every right row        | no matching at all                  |
+
+### 9.1 INNER JOIN: only matching pairs
+
+```sql
+SELECT e.name, d.dept_name
+FROM employees e
+JOIN departments d ON e.dept_id = d.dept_id;
+```
+
+| name        | dept_name   |
+| ----------- | ----------- |
+| Asha Rao    | Engineering |
+| Vikram Shah | Engineering |
+| Neha Gupta  | Engineering |
+| Rahul Verma | Engineering |
+| Priya Nair  | Sales       |
+| ...         | ...         |
+
+11 rows. **Ananya is missing** (her NULL matches nothing) and **Legal is missing** (no employee points to it).
+
+### 9.2 LEFT JOIN: keep every row of the left table
+
+```sql
+SELECT e.name, d.dept_name
+FROM employees e
+LEFT JOIN departments d ON e.dept_id = d.dept_id;
+```
+
+| name            | dept_name   |
+| --------------- | ----------- |
+| Asha Rao        | Engineering |
+| Vikram Shah     | Engineering |
+| ...             | ...         |
+| Rohan Joshi     | HR          |
+| **Ananya Bose** | **NULL**    |
+| Dev Malhotra    | Engineering |
+
+12 rows. Every employee is kept. Ananya has no department, so her `dept_name` is filled with NULL.
+
+"Left" simply means **the table written first** (after FROM). LEFT JOIN is by far the most used outer join.
+
+### 9.3 RIGHT JOIN: keep every row of the right table
+
+```sql
+SELECT e.name, d.dept_name
+FROM employees e
+RIGHT JOIN departments d ON e.dept_id = d.dept_id;
+```
+
+| name         | dept_name   |
+| ------------ | ----------- |
+| Asha Rao     | Engineering |
+| ...          | ...         |
+| Rohan Joshi  | HR          |
+| Dev Malhotra | Engineering |
+| **NULL**     | **Legal**   |
+
+Every department is kept. Legal has nobody, so `name` is NULL. Ananya is gone.
+
+A RIGHT JOIN is just a LEFT JOIN written the other way round. `A RIGHT JOIN B` = `B LEFT JOIN A`. Most people always write LEFT JOIN and put the "keep everything" table first.
+
+(SQLite only added RIGHT and FULL joins in version 3.39. Older SQLite versions give an error.)
+
+### 9.4 FULL OUTER JOIN: keep everything
+
+```sql
+SELECT e.name, d.dept_name
+FROM employees e
+FULL OUTER JOIN departments d ON e.dept_id = d.dept_id;
+```
+
+| name            | dept_name   |
+| --------------- | ----------- |
+| Asha Rao        | Engineering |
+| ...             | ...         |
+| **Ananya Bose** | **NULL**    |
+| Dev Malhotra    | Engineering |
+| **NULL**        | **Legal**   |
+
+13 rows: 11 matches + Ananya + Legal.
+
+**MySQL has no FULL OUTER JOIN.** You build it from a LEFT JOIN and a RIGHT JOIN glued with UNION (Lesson 11):
+
+```sql
+SELECT e.name, d.dept_name FROM employees e LEFT JOIN departments d ON e.dept_id = d.dept_id
+UNION
+SELECT e.name, d.dept_name FROM employees e RIGHT JOIN departments d ON e.dept_id = d.dept_id;
+```
+
+### 9.5 CROSS JOIN: every row with every row
+
+No `ON`. Every left row is paired with every right row (also called a **Cartesian product**).
+
+```
+ rows in result = rows in A  ×  rows in B
+ departments (5) CROSS JOIN products (7) = 35 rows
+```
+
+```sql
+SELECT COUNT(*) FROM departments CROSS JOIN products;   -- 35
+```
+
+A small example: two departments × the 4 product categories.
+
+```sql
+SELECT d.dept_name, p.category
+FROM departments d
+CROSS JOIN (SELECT DISTINCT category FROM products) p
+WHERE d.dept_id <= 2;
+```
+
+| dept_name   | category    |
+| ----------- | ----------- |
+| Engineering | Electronics |
+| Engineering | Furniture   |
+| Engineering | Kitchen     |
+| Engineering | Stationery  |
+| Sales       | Electronics |
+| Sales       | Furniture   |
+| Sales       | Kitchen     |
+| Sales       | Stationery  |
+
+When it's useful: building every combination, like every size × every colour of a T-shirt, or every store × every day for a report. When it's a bug: you forgot the `ON`, and a 1 lakh × 1 lakh join tries to make 1000 crore rows.
+
+### 9.6 Joining three tables
+
+Just add one JOIN per extra table.
+
+```sql
+SELECT o.order_id, c.name AS customer, p.name AS product, o.amount
+FROM orders o
+JOIN customers c ON o.customer_id = c.customer_id
+JOIN products  p ON o.product_id  = p.product_id
+ORDER BY o.order_id;
+```
+
+| order_id | customer      | product    | amount |
+| -------- | ------------- | ---------- | ------ |
+| 101      | Ravi Kumar    | Laptop     | 60000  |
+| 102      | Ravi Kumar    | Headphones | 6000   |
+| 103      | Fatima Sheikh | Desk Chair | 8000   |
+| 104      | John Dsouza   | Coffee Mug | 1600   |
+| 105      | Fatima Sheikh | Monitor    | 15000  |
+| 106      | Lakshmi Menon | Notebook   | 1500   |
+| 107      | Ravi Kumar    | Coffee Mug | 800    |
+| 108      | Aman Singh    | Laptop     | 60000  |
+| 109      | John Dsouza   | Headphones | 3000   |
+| 110      | Lakshmi Menon | Desk Chair | 16000  |
+| 111      | Fatima Sheikh | Headphones | 3000   |
+| 112      | Aman Singh    | Monitor    | 30000  |
+| 113      | Ravi Kumar    | Monitor    | 15000  |
+| 114      | Lakshmi Menon | Headphones | 3000   |
+| 115      | John Dsouza   | Laptop     | 60000  |
+
+```
+ orders --(customer_id)--> customers      gives the customer's name
+   |
+   +----(product_id)----> products        gives the product's name
+```
+
+Notice `c.name AS customer` and `p.name AS product`: both tables have a column called `name`, so you **must** say which one (`c.name` or `p.name`), and renaming them keeps the result readable.
+
+**Real world example:** your Amazon "Your orders" page is orders JOIN products JOIN customers, filtered to you.
+
+### 9.7 JOIN + WHERE + GROUP BY together
+
+"Total amount of delivered orders per product category." The category lives in `products`, the amount and status live in `orders`.
+
+```sql
+SELECT p.category, SUM(o.amount) AS delivered_total
+FROM orders o
+JOIN products p ON o.product_id = p.product_id
+WHERE o.status = 'delivered'
+GROUP BY p.category;
+```
+
+| category    | delivered_total |
+| ----------- | --------------- |
+| Electronics | 237000          |
+| Furniture   | 8000            |
+| Stationery  | 1500            |
+
+Running order (Lesson 8): FROM + JOIN (combine), WHERE (only delivered), GROUP BY (per category), SELECT (the sums).
+
+### 9.8 Anti join preview: find what has no match
+
+"Customers who have **never** placed an order."
+
+```sql
+SELECT c.*
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.customer_id
+WHERE o.order_id IS NULL;
+```
+
+| customer_id | name        | city      | signup_date |
+| ----------- | ----------- | --------- | ----------- |
+| 6           | Pooja Reddy | Hyderabad | 2024-04-01  |
+
+The trick: LEFT JOIN keeps every customer. Customers with no order get NULL in every `o.` column. Then keep only those rows. This is called an **anti join**; Lesson 10 shows more ways to write it.
+
+### 9.9 Trap 1: filtering a LEFT JOIN in WHERE (very common)
+
+Goal: every customer with their number of **delivered** orders, **including customers with zero**.
+
+**Right way: put the condition in ON**
+
+```sql
+SELECT c.name, COUNT(o.order_id) AS delivered
+FROM customers c
+LEFT JOIN orders o
+  ON o.customer_id = c.customer_id AND o.status = 'delivered'
+GROUP BY c.name;
+```
+
+| name            | delivered |
+| --------------- | --------- |
+| Aman Singh      | 2         |
+| Fatima Sheikh   | 2         |
+| John Dsouza     | 2         |
+| Lakshmi Menon   | 2         |
+| **Pooja Reddy** | **0**     |
+| Ravi Kumar      | 2         |
+
+**Wrong way: put it in WHERE**
+
+```sql
+SELECT c.name, COUNT(o.order_id) AS delivered
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.customer_id
+WHERE o.status = 'delivered'
+GROUP BY c.name;
+```
+
+| name          | delivered |
+| ------------- | --------- |
+| Aman Singh    | 2         |
+| Fatima Sheikh | 2         |
+| John Dsouza   | 2         |
+| Lakshmi Menon | 2         |
+| Ravi Kumar    | 2         |
+
+**Pooja disappeared.** Why? After the LEFT JOIN, Pooja's row has `o.status = NULL`. Then WHERE checks `NULL = 'delivered'`, which is unknown, so the row is dropped. Your LEFT JOIN quietly became an INNER JOIN.
+
+```
+ ON    = rules for MATCHING   -> a customer with no match is still kept (with NULLs)
+ WHERE = rules for KEEPING    -> runs after the join, throws away the NULL rows
+```
+
+Rule of thumb: with a LEFT JOIN, conditions on the **right** table go in **ON** if you want to keep the left rows that don't match.
+
+### 9.10 Trap 2: COUNT(\*) vs COUNT(column) after a LEFT JOIN
+
+"Every department with its number of employees, including empty ones."
+
+```sql
+SELECT d.dept_name, COUNT(e.emp_id) AS cnt_emp, COUNT(*) AS cnt_star
+FROM departments d
+LEFT JOIN employees e ON e.dept_id = d.dept_id
+GROUP BY d.dept_name;
+```
+
+| dept_name   | cnt_emp | cnt_star |
+| ----------- | ------- | -------- |
+| Engineering | 5       | 5        |
+| HR          | 1       | 1        |
+| **Legal**   | **0**   | **1**    |
+| Marketing   | 2       | 2        |
+| Sales       | 3       | 3        |
+
+Legal still has one joined row (with NULL employee columns). `COUNT(*)` counts that row, giving the wrong answer 1. `COUNT(e.emp_id)` skips the NULL, giving the right answer 0. **After a LEFT JOIN, count a column from the right table.**
+
+### 9.11 Trap 3: row multiplication
+
+A join gives **one row per matching pair**. If Ravi has 4 orders, joining customers to orders gives Ravi **4 rows**:
+
+```sql
+SELECT c.name, c.city, o.order_id, o.amount
+FROM customers c
+JOIN orders o ON o.customer_id = c.customer_id
+WHERE c.customer_id = 1;
+```
+
+| name       | city      | order_id | amount |
+| ---------- | --------- | -------- | ------ |
+| Ravi Kumar | Bengaluru | 101      | 60000  |
+| Ravi Kumar | Bengaluru | 102      | 6000   |
+| Ravi Kumar | Bengaluru | 107      | 800    |
+| Ravi Kumar | Bengaluru | 113      | 15000  |
+
+That's fine for showing orders. But if you then **sum or count a customer column** (say, a customer's credit limit), you'd add Ravi's number 4 times. To count customers after such a join, use `COUNT(DISTINCT c.customer_id)`, or aggregate the orders first and join afterwards.
+
+### Common mistakes
+
+- Forgetting `ON` (or getting the columns wrong) and producing a huge accidental cross join.
+- Writing `name` when both tables have a `name` column: "ambiguous column name". Prefix it: `c.name`.
+- Putting a right-table condition in WHERE after a LEFT JOIN (turns it into an INNER JOIN).
+- Using `COUNT(*)` after a LEFT JOIN and getting 1 instead of 0.
+- Being surprised that NULL keys never match. `NULL = NULL` is unknown, so Ananya matches no department, ever.
+- Summing a column from the "one" side after joining to the "many" side (double counting).
+- Expecting FULL OUTER JOIN in MySQL.
+
+---
+
+## Lesson 10: Self joins and anti joins
+
+### The idea in simple words
+
+This lesson has three tools:
+
+1. **Self join:** join a table **to itself**, to compare rows of the same table (an employee with their manager).
+2. **Anti join / semi join:** find rows that **have no match** (customers with no orders), or rows that **have at least one match**.
+3. **Range join (non-equi join):** match rows when a value falls **inside a range**, not only when two values are equal.
+
+### 10.1 Self join
+
+The `employees` table has a `manager_id` column. That value is **another employee's `emp_id`**. So the boss of each employee is also in the same table.
+
+To put "employee" and "manager" side by side, use the same table **twice** with two different aliases. Pretend you have two photocopies of the table: one called `e` (employee), one called `m` (manager).
+
+```
+   e (employee copy)                          m (manager copy)
+ +--------+-------------+------------+       +--------+-------------+
+ | emp_id | name        | manager_id |       | emp_id | name        |
+ +--------+-------------+------------+       +--------+-------------+
+ |   2    | Vikram Shah |     1      | ----> |   1    | Asha Rao    |
+ |   3    | Neha Gupta  |     2      | ----> |   2    | Vikram Shah |
+ |   1    | Asha Rao    |   NULL     |  ?    |        |             |
+ +--------+-------------+------------+       +--------+-------------+
+
+                ON e.manager_id = m.emp_id
+```
+
+```sql
+SELECT e.name AS employee, m.name AS manager
+FROM employees e
+LEFT JOIN employees m ON e.manager_id = m.emp_id;
+```
+
+| employee     | manager     |
+| ------------ | ----------- |
+| Asha Rao     | NULL        |
+| Vikram Shah  | Asha Rao    |
+| Neha Gupta   | Vikram Shah |
+| Rahul Verma  | Vikram Shah |
+| Priya Nair   | Asha Rao    |
+| Arjun Mehta  | Priya Nair  |
+| Sara Khan    | Arjun Mehta |
+| Kiran Das    | Asha Rao    |
+| Meera Iyer   | Kiran Das   |
+| Rohan Joshi  | Asha Rao    |
+| Ananya Bose  | Vikram Shah |
+| Dev Malhotra | Neha Gupta  |
+
+Asha is the top boss (manager_id NULL). We used **LEFT** JOIN so she still appears, with NULL as manager. With a plain JOIN she would vanish.
+
+The org chart this table describes:
+
+```
+ Asha Rao
+ ├── Vikram Shah
+ │   ├── Neha Gupta
+ │   │   └── Dev Malhotra
+ │   ├── Rahul Verma
+ │   └── Ananya Bose
+ ├── Priya Nair
+ │   └── Arjun Mehta
+ │       └── Sara Khan
+ ├── Kiran Das
+ │   └── Meera Iyer
+ └── Rohan Joshi
+```
+
+**Real world example:** LinkedIn's "people you may know" style features, Instagram's "who follows whom", and any org chart all store a link from a row to another row in the same table.
+
+### 10.2 Classic: employees who earn more than their manager
+
+After the self join, each row has **both salaries side by side**, so a plain WHERE can compare them. (This is a well-known LeetCode question.)
+
+```sql
+SELECT e.name AS employee, e.salary,
+       m.name AS manager,  m.salary AS mgr_salary
+FROM employees e
+JOIN employees m ON e.manager_id = m.emp_id
+WHERE e.salary > m.salary;
+```
+
+| employee     | salary | manager     | mgr_salary |
+| ------------ | ------ | ----------- | ---------- |
+| Sara Khan    | 95000  | Arjun Mehta | 90000      |
+| Dev Malhotra | 135000 | Neha Gupta  | 120000     |
+
+Here an INNER JOIN is right: someone with no manager can't earn more than their manager.
+
+### 10.3 Self join + GROUP BY: managers with 2 or more reports
+
+```sql
+SELECT m.name, COUNT(*) AS reports
+FROM employees e
+JOIN employees m ON e.manager_id = m.emp_id
+GROUP BY m.emp_id, m.name
+HAVING COUNT(*) >= 2;
+```
+
+| name        | reports |
+| ----------- | ------- |
+| Asha Rao    | 4       |
+| Vikram Shah | 3       |
+
+Group by `m.emp_id` too (not only the name), so two managers who happen to share a name are not merged into one.
+
+### 10.4 Pairs in the same table (the `a.id < b.id` trick)
+
+"Pairs of employees in the same department with exactly the same salary."
+
+First try, without the trick:
+
+```sql
+SELECT a.name, b.name
+FROM employees a
+JOIN employees b ON a.dept_id = b.dept_id AND a.salary = b.salary;
+```
+
+This returns 13 rows: everyone paired **with themselves** (Asha–Asha, ...), plus the real pair **twice** (Neha–Rahul **and** Rahul–Neha).
+
+With the trick:
+
+```sql
+SELECT a.name, b.name
+FROM employees a
+JOIN employees b
+  ON a.dept_id = b.dept_id
+ AND a.salary  = b.salary
+ AND a.emp_id  < b.emp_id;
+```
+
+| name       | name        |
+| ---------- | ----------- |
+| Neha Gupta | Rahul Verma |
+
+`a.emp_id < b.emp_id` does two jobs at once:
+
+- A person can't pair with themselves (3 < 3 is false).
+- Each pair appears only once (3 < 4 is true, but 4 < 3 is false).
+
+### 10.5 Anti join: find rows with NO match
+
+"Departments that have no employees" or "customers who never ordered". There are three ways to write it.
+
+**Way 1: LEFT JOIN ... IS NULL** (from Lesson 9)
+
+```sql
+SELECT d.dept_name
+FROM departments d
+LEFT JOIN employees e ON e.dept_id = d.dept_id
+WHERE e.emp_id IS NULL;
+```
+
+**Way 2: NOT EXISTS** (recommended)
+
+```sql
+SELECT d.dept_name
+FROM departments d
+WHERE NOT EXISTS (
+  SELECT 1 FROM employees e WHERE e.dept_id = d.dept_id
+);
+```
+
+| dept_name |
+| --------- |
+| Legal     |
+
+How to read it: for **each department**, run the small inner query. "Is there **any** employee in this department?" If not, keep the department. `SELECT 1` just means "I only care whether a row exists, not what's in it."
+
+```
+ department      inner query finds an employee?    NOT EXISTS   keep?
+ Engineering     yes (Asha, ...)                   false        no
+ Sales           yes                               false        no
+ Marketing       yes                               false        no
+ HR              yes                               false        no
+ Legal           no                                true         YES
+```
+
+**Way 3: NOT IN** (dangerous!)
+
+```sql
+-- employees.dept_id contains a NULL (Ananya), so this returns NOTHING:
+SELECT dept_name FROM departments
+WHERE dept_id NOT IN (SELECT dept_id FROM employees);
+```
+
+Result: **empty**, even though Legal clearly has no employees!
+
+Why? The inner query returns `1, 1, 1, 1, 2, 2, 2, 3, 3, 4, NULL, 1`. For Legal, SQL checks `5 <> 1 AND 5 <> 2 AND ... AND 5 <> NULL`. That last part is **unknown** (Lesson 3), so the whole condition is unknown, and the row is dropped. One NULL ruins everything.
+
+If you must use NOT IN, remove the NULLs yourself:
+
+```sql
+SELECT dept_name FROM departments
+WHERE dept_id NOT IN (SELECT dept_id FROM employees WHERE dept_id IS NOT NULL);
+```
+
+| dept_name |
+| --------- |
+| Legal     |
+
+**Rule: prefer NOT EXISTS.** It handles NULLs safely.
+
+| Way                                    | Handles NULLs safely? | Notes                                      |
+| -------------------------------------- | --------------------- | ------------------------------------------ |
+| `LEFT JOIN ... WHERE right.id IS NULL` | Yes                   | Easy to read, works everywhere             |
+| `NOT EXISTS (...)`                     | **Yes**               | Usually the best choice                    |
+| `NOT IN (subquery)`                    | **No**                | Returns nothing if the subquery has a NULL |
+
+### 10.6 Semi join: rows with AT LEAST ONE match
+
+The opposite of an anti join: "customers who **have** placed at least one order".
+
+```sql
+SELECT c.name
+FROM customers c
+WHERE EXISTS (
+  SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id
+);
+```
+
+| name          |
+| ------------- |
+| Ravi Kumar    |
+| Fatima Sheikh |
+| John Dsouza   |
+| Lakshmi Menon |
+| Aman Singh    |
+
+Why not just JOIN? A JOIN would give Ravi **4 rows** (one per order, Lesson 9 trap 3). EXISTS only asks "is there at least one?", so **each customer appears once**. No duplicates, no need for DISTINCT.
+
+### 10.7 Range join (non-equi join)
+
+`ON` doesn't have to use `=`. You can match rows when a value falls in a range. This is used for **tax slabs, salary bands, price tiers, discount levels and time windows**.
+
+```sql
+WITH bands(label, low, high) AS (
+  VALUES ('L1', 0, 99999), ('L2', 100000, 159999), ('L3', 160000, 999999)
+)
+SELECT e.name, e.salary, b.label
+FROM employees e
+JOIN bands b ON e.salary BETWEEN b.low AND b.high;
+```
+
+| name         | salary | label |
+| ------------ | ------ | ----- |
+| Arjun Mehta  | 90000  | L1    |
+| Sara Khan    | 95000  | L1    |
+| Meera Iyer   | 70000  | L1    |
+| Rohan Joshi  | 85000  | L1    |
+| Ananya Bose  | 60000  | L1    |
+| Neha Gupta   | 120000 | L2    |
+| Rahul Verma  | 120000 | L2    |
+| Priya Nair   | 150000 | L2    |
+| Kiran Das    | 110000 | L2    |
+| Dev Malhotra | 135000 | L2    |
+| Asha Rao     | 250000 | L3    |
+| Vikram Shah  | 180000 | L3    |
+
+`WITH bands(...) AS (VALUES ...)` builds a tiny 3-row table on the fly (CTEs come in a later lesson). In real life, `bands` would be a proper table that HR can edit.
+
+```
+ bands:   L1  0 ....... 99999
+          L2  100000 ... 159999
+          L3  160000 ... 999999
+
+ Priya, 150000  ->  falls between 100000 and 159999  ->  L2
+```
+
+**Real world example:** India's income tax slabs. A `tax_slabs` table with `low`, `high` and `rate`, and `JOIN tax_slabs t ON income BETWEEN t.low AND t.high`. When the slabs change in the budget, you update the table, not the query. (A CASE expression from Lesson 5 can do the same job, but the rules are then stuck inside the query.)
+
+Watch out: the ranges must **not overlap** and **not have gaps**. If 100000 were in both L1 and L2, that employee would appear twice; if a salary fell in a gap, an INNER JOIN would drop the person.
+
+### Common mistakes
+
+- Forgetting the two aliases in a self join (`FROM employees JOIN employees` is ambiguous).
+- Using INNER JOIN for "employee and manager" and losing the top boss.
+- Joining the wrong way round: `e.emp_id = m.manager_id` gives each manager's reports, not each employee's manager. Read it out loud: "the employee's manager_id is the manager's emp_id".
+- Forgetting `a.id < b.id` and getting self-pairs and every pair twice.
+- Using `NOT IN` with a subquery that can return NULL.
+- Using JOIN where you only need EXISTS, then fighting duplicates.
+- Overlapping or gapped ranges in a range join.
+
+---
+
+## Lesson 11: UNION, INTERSECT, EXCEPT
+
+### The idea in simple words
+
+A **JOIN** puts tables **side by side** (more columns). **Set operators** stack two query results **on top of each other** (more rows).
+
+```
+   JOIN (side by side)                 UNION (on top of each other)
+
+   +------+   +------+                 +------------------+
+   | A    | + | B    |                 | result of query 1|
+   +------+   +------+                 +------------------+
+   wider rows                          | result of query 2|
+                                       +------------------+
+                                       longer list
+```
+
+If you remember Venn diagrams from school maths, these are exactly that:
+
+![UNION, INTERSECT and EXCEPT as Venn diagrams: UNION keeps both circles, INTERSECT keeps only the overlap, and A EXCEPT B keeps the part of A outside B](images/set-operators-venn.svg)
+
+Circle A is the customer cities and circle B is the department locations (the same data used in 11.1 to 11.5). Shaded parts are in the result; grey names are left out.
+
+| Operator    | Gives you                                       | Duplicates        |
+| ----------- | ----------------------------------------------- | ----------------- |
+| `UNION`     | rows from **both** queries                      | **removed**       |
+| `UNION ALL` | rows from **both** queries                      | **kept** (faster) |
+| `INTERSECT` | rows that appear in **both**                    | removed           |
+| `EXCEPT`    | rows in the **first** but **not in the second** | removed           |
+
+Oracle calls `EXCEPT` **`MINUS`**. MySQL only added INTERSECT and EXCEPT in version 8.0.31.
+
+### Syntax and the rules
+
+```sql
+SELECT col1, col2 FROM table_a
+UNION | UNION ALL | INTERSECT | EXCEPT
+SELECT col1, col2 FROM table_b
+ORDER BY col1;               -- one ORDER BY, at the very end
+```
+
+Rules:
+
+1. Both queries must return the **same number of columns**.
+2. Matching columns must have **compatible types** (number with number, text with text).
+3. Columns are matched **by position**, not by name (1st with 1st, 2nd with 2nd).
+4. The result's **column names come from the first query**.
+5. Only **one ORDER BY**, at the very end; it sorts the combined result.
+
+### 11.1 UNION: combine and remove duplicates
+
+"Every city we're connected to: department locations plus customer cities."
+
+```sql
+SELECT location AS city FROM departments
+UNION
+SELECT city FROM customers
+ORDER BY city;
+```
+
+| city      |
+| --------- |
+| Bengaluru |
+| Delhi     |
+| Goa       |
+| Hyderabad |
+| Kochi     |
+| Mumbai    |
+| Pune      |
+
+7 different cities. Bengaluru appears in departments twice (Engineering, HR) and in customers once, but UNION shows it **once**.
+
+### 11.2 UNION ALL: combine and keep duplicates
+
+```sql
+SELECT location AS city FROM departments
+UNION ALL
+SELECT city FROM customers
+ORDER BY city;
+```
+
+| city      |
+| --------- |
+| Bengaluru |
+| Bengaluru |
+| Bengaluru |
+| Delhi     |
+| Delhi     |
+| Goa       |
+| Hyderabad |
+| Kochi     |
+| Mumbai    |
+| Mumbai    |
+| Pune      |
+
+11 rows = 5 departments + 6 customers. Bengaluru appears **three times**.
+
+**UNION vs UNION ALL (interview favourite):** UNION has to find and remove duplicates, which means extra sorting or hashing work, so it is slower. UNION ALL just sticks the second list under the first. **Use UNION ALL when you know there are no duplicates, or when you want them** (for example, when you're going to count or sum afterwards).
+
+### 11.3 Label where each row came from
+
+Add a fixed text column so you know which query each row came from.
+
+```sql
+SELECT name, 'employee' AS kind FROM employees
+UNION ALL
+SELECT name, 'customer' FROM customers;
+```
+
+| name          | kind     |
+| ------------- | -------- |
+| Asha Rao      | employee |
+| Vikram Shah   | employee |
+| Neha Gupta    | employee |
+| ...           | employee |
+| Dev Malhotra  | employee |
+| Ravi Kumar    | customer |
+| Fatima Sheikh | customer |
+| John Dsouza   | customer |
+| Lakshmi Menon | customer |
+| Aman Singh    | customer |
+| Pooja Reddy   | customer |
+
+The column is called `kind` because **the first query named it**. The second query's `'customer'` needs no alias.
+
+**Real world example:** a "Recent activity" feed on a banking app that mixes UPI payments, card payments and refunds from three different tables: three SELECTs, each with a `'upi'` / `'card'` / `'refund'` label, glued with UNION ALL and sorted by time.
+
+### 11.4 INTERSECT: only what both have
+
+"Cities where we have both a customer and a department."
+
+```sql
+SELECT city FROM customers
+INTERSECT
+SELECT location FROM departments;
+```
+
+| city      |
+| --------- |
+| Bengaluru |
+| Delhi     |
+| Mumbai    |
+
+A product example: "products that both customer 1 and customer 3 have ordered".
+
+```sql
+SELECT product_id FROM orders WHERE customer_id = 1
+INTERSECT
+SELECT product_id FROM orders WHERE customer_id = 3;
+```
+
+| product_id |
+| ---------- |
+| 1          |
+| 2          |
+| 4          |
+
+Customer 1 ordered products 1, 2, 4, 6. Customer 3 ordered 4, 2, 1. Shared: 1, 2, 4 (Laptop, Headphones, Coffee Mug).
+
+### 11.5 EXCEPT: in the first, not in the second
+
+"Customer cities where we have **no** department."
+
+```sql
+SELECT city FROM customers
+EXCEPT
+SELECT location FROM departments;
+```
+
+| city      |
+| --------- |
+| Goa       |
+| Hyderabad |
+| Kochi     |
+
+**Order matters with EXCEPT.** Flip it round and you get a different question, "department locations with no customers":
+
+```sql
+SELECT location FROM departments
+EXCEPT
+SELECT city FROM customers;
+```
+
+| location |
+| -------- |
+| Pune     |
+
+(UNION and INTERSECT give the same answer either way round; EXCEPT does not, just like `10 - 3` is not `3 - 10`.)
+
+### 11.6 JOIN or set operator? A quick guide
+
+| You want                                                      | Use                    |
+| ------------------------------------------------------------- | ---------------------- |
+| More **columns**: facts from another table about the same row | JOIN                   |
+| More **rows**: one list built from several similar lists      | UNION / UNION ALL      |
+| What two lists **share**                                      | INTERSECT (or EXISTS)  |
+| What one list has that the other **doesn't**                  | EXCEPT (or NOT EXISTS) |
+
+### Common mistakes
+
+- Different number of columns in the two queries: error.
+- Putting columns in a different order in the second query: SQL matches by **position**, so names end up under the wrong heading with no error.
+- Writing ORDER BY in the first query instead of only at the end.
+- Using UNION when UNION ALL would do (slower, and it silently removes rows you may need for counting).
+- Flipping the two sides of EXCEPT.
+- Expecting the column names from the second query to be used. The first query names them.
