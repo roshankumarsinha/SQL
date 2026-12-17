@@ -1,18 +1,21 @@
-# SQL Notes: Lessons 1 to 11
+# SQL Notes: Lessons 1 to 14
 
-| #   | Lesson                                                            | One-line idea                                                        |
-| --- | ----------------------------------------------------------------- | -------------------------------------------------------------------- |
-| 1   | [Databases and tables](#lesson-1-databases-and-tables)            | Data lives in tables made of rows and columns                        |
-| 2   | [SELECT: picking columns](#lesson-2-select-picking-columns)       | Choose, rename, calculate and de-duplicate columns                   |
-| 3   | [WHERE: filtering rows](#lesson-3-where-filtering-rows)           | Keep only the rows you want                                          |
-| 4   | [ORDER BY and LIMIT](#lesson-4-order-by-and-limit)                | Sort the rows and take only some of them                             |
-| 5   | [Functions and CASE](#lesson-5-functions-and-case)                | Change values row by row, and write if-then logic                    |
-| 6   | [Aggregate functions](#lesson-6-aggregate-functions)              | Turn many rows into one number                                       |
-| 7   | [GROUP BY and HAVING](#lesson-7-group-by-and-having)              | One summary row per group, and filter the groups                     |
-| 8   | [How a query runs](#lesson-8-how-a-query-runs)                    | The order you write clauses in is not the order they run in          |
-| 9   | [JOINs](#lesson-9-joins)                                          | Combine rows from two tables: INNER, LEFT, RIGHT, FULL and CROSS     |
-| 10  | [Self joins and anti joins](#lesson-10-self-joins-and-anti-joins) | Join a table to itself, find what is missing, join on ranges         |
-| 11  | [UNION, INTERSECT, EXCEPT](#lesson-11-union-intersect-except)     | Stack results on top of each other, or find what they share or don't |
+| #   | Lesson                                                                                 | One-line idea                                                                                  |
+| --- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| 1   | [Databases and tables](#lesson-1-databases-and-tables)                                 | Data lives in tables made of rows and columns                                                  |
+| 2   | [SELECT: picking columns](#lesson-2-select-picking-columns)                            | Choose, rename, calculate and de-duplicate columns                                             |
+| 3   | [WHERE: filtering rows](#lesson-3-where-filtering-rows)                                | Keep only the rows you want                                                                    |
+| 4   | [ORDER BY and LIMIT](#lesson-4-order-by-and-limit)                                     | Sort the rows and take only some of them                                                       |
+| 5   | [Functions and CASE](#lesson-5-functions-and-case)                                     | Change values row by row, and write if-then logic                                              |
+| 6   | [Aggregate functions](#lesson-6-aggregate-functions)                                   | Turn many rows into one number                                                                 |
+| 7   | [GROUP BY and HAVING](#lesson-7-group-by-and-having)                                   | One summary row per group, and filter the groups                                               |
+| 8   | [How a query runs](#lesson-8-how-a-query-runs)                                         | The order you write clauses in is not the order they run in                                    |
+| 9   | [JOINs](#lesson-9-joins)                                                               | Combine rows from two tables: INNER, LEFT, RIGHT, FULL and CROSS                               |
+| 10  | [Self joins and anti joins](#lesson-10-self-joins-and-anti-joins)                      | Join a table to itself, find what is missing, join on ranges                                   |
+| 11  | [UNION, INTERSECT, EXCEPT](#lesson-11-union-intersect-except)                          | Stack results on top of each other, or find what they share or don't                           |
+| 12  | [Subqueries](#lesson-12-subqueries)                                                    | Queries inside queries: single values, lists, derived tables, EXISTS and correlated subqueries |
+| 13  | [Changing data: INSERT, UPDATE, DELETE](#lesson-13-changing-data-insert-update-delete) | Add, change and remove rows safely, plus upserts and RETURNING                                 |
+| 14  | [Tables, keys and constraints](#lesson-14-tables-keys-and-constraints)                 | Create and change tables, choose types and keys, and let constraints guard your data           |
 
 ---
 
@@ -739,7 +742,7 @@ SELECT name, salary FROM employees ORDER BY salary DESC LIMIT 1 OFFSET 1;
 | ----------- | ------ |
 | Vikram Shah | 180000 |
 
-(This simple version works when there are no ties at the top. Later lessons show stronger ways.)
+(This simple version works only when there are no ties at the top.)
 
 ### 4.6 Pagination (showing results page by page)
 
@@ -1532,12 +1535,12 @@ What each step hands to the next:
 
 ### Why this matters: the rules it explains
 
-| Rule                                                             | Why (look at the running order)                                                               |
-| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| An alias made in SELECT **can't** be used in WHERE               | WHERE (step 2) runs **before** SELECT (step 5), so the alias doesn't exist yet                |
-| An alias made in SELECT **can** be used in ORDER BY              | ORDER BY (step 7) runs **after** SELECT (step 5)                                              |
-| Aggregates (COUNT, SUM, AVG...) **can't** go in WHERE            | WHERE (step 2) runs **before** GROUP BY (step 3), so groups don't exist yet. Use HAVING.      |
-| Window functions (a later lesson) **can't** be filtered in WHERE | They are computed in SELECT (step 5). Wrap the query in a subquery or CTE and filter outside. |
+| Rule                                                                  | Why (look at the running order)                                                               |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| An alias made in SELECT **can't** be used in WHERE                    | WHERE (step 2) runs **before** SELECT (step 5), so the alias doesn't exist yet                |
+| An alias made in SELECT **can** be used in ORDER BY                   | ORDER BY (step 7) runs **after** SELECT (step 5)                                              |
+| Aggregates (COUNT, SUM, AVG...) **can't** go in WHERE                 | WHERE (step 2) runs **before** GROUP BY (step 3), so groups don't exist yet. Use HAVING.      |
+| Window functions (like `ROW_NUMBER()`) **can't** be filtered in WHERE | They are computed in SELECT (step 5). Wrap the query in a subquery or CTE and filter outside. |
 
 **Dialect note:** SQLite and MySQL bend the first rule and quietly let you use a SELECT alias in WHERE. PostgreSQL and SQL Server don't: PostgreSQL gives an error like `column "annual" does not exist`. So for code that works everywhere, don't rely on it.
 
@@ -1616,7 +1619,7 @@ Both give the same result:
  outer query: SELECT * FROM t WHERE annual > 1500000
 ```
 
-(Subqueries and CTEs get their own lessons later. For now, just remember this trick.)
+(Subqueries are covered fully in Lesson 12. For now, just remember this trick.)
 
 ### 8.3 Every stage in one query
 
@@ -2334,7 +2337,7 @@ JOIN bands b ON e.salary BETWEEN b.low AND b.high;
 | Asha Rao     | 250000 | L3    |
 | Vikram Shah  | 180000 | L3    |
 
-`WITH bands(...) AS (VALUES ...)` builds a tiny 3-row table on the fly (CTEs come in a later lesson). In real life, `bands` would be a proper table that HR can edit.
+`WITH bands(...) AS (VALUES ...)` builds a tiny 3-row table on the fly (this is called a CTE: a temporary, named result used only by this query). In real life, `bands` would be a proper table that HR can edit.
 
 ```
  bands:   L1  0 ....... 99999
@@ -2566,3 +2569,1138 @@ SELECT city FROM customers;
 - Using UNION when UNION ALL would do (slower, and it silently removes rows you may need for counting).
 - Flipping the two sides of EXCEPT.
 - Expecting the column names from the second query to be used. The first query names them.
+
+---
+
+## Lesson 12: Subqueries
+
+### The idea in simple words
+
+A **subquery** is a query **inside** another query, written in brackets `( )`. The inner query runs first (in idea), and its answer is used by the outer query.
+
+Think of it like asking a friend a small question before you answer the big one:
+
+> "Who earns more than average?"
+> First find out: "What **is** the average?" (inner query)
+> Then: "Who earns more than **that number**?" (outer query)
+
+```
+   SELECT name FROM employees
+   WHERE salary > ( SELECT AVG(salary) FROM employees )
+                  \_______________________________/
+                     inner query runs first
+                     and turns into one number: 122083.33
+```
+
+The kind of subquery depends on **what it gives back**:
+
+| Kind                      | What it returns                    | Where you usually put it        | Example                                              |
+| ------------------------- | ---------------------------------- | ------------------------------- | ---------------------------------------------------- |
+| **Scalar**                | one single value (1 row, 1 column) | `WHERE x > (...)`, or in SELECT | `(SELECT AVG(salary) FROM employees)`                |
+| **List**                  | one column, many rows              | `WHERE x IN (...)`              | `(SELECT dept_id FROM departments WHERE ...)`        |
+| **Table** (derived table) | many rows and columns              | `FROM (...) AS t`               | `(SELECT customer_id, SUM(amount) ... GROUP BY ...)` |
+| **EXISTS**                | just "is there at least one row?"  | `WHERE EXISTS (...)`            | `EXISTS (SELECT 1 FROM orders WHERE ...)`            |
+
+### Syntax and the rules
+
+```sql
+-- 1. Scalar: compare with one value
+SELECT ... FROM t WHERE col > (SELECT one_value FROM ...);
+
+-- 2. List: is my value in this list?
+SELECT ... FROM t WHERE col IN (SELECT one_column FROM ...);
+
+-- 3. Derived table: use a query's result like a table
+SELECT ... FROM (SELECT ... FROM ... GROUP BY ...) AS alias;
+
+-- 4. EXISTS: is there at least one matching row?
+SELECT ... FROM t WHERE EXISTS (SELECT 1 FROM other WHERE other.k = t.k);
+```
+
+Rules to remember:
+
+- A subquery always goes in **brackets**.
+- A scalar subquery must return **at most one row and one column**.
+- A list subquery for `IN` must return **one column**.
+- A derived table in FROM should get an **alias** (`AS t`). MySQL and older PostgreSQL give an error without one.
+- `ORDER BY` inside a subquery usually means nothing (only the outer ORDER BY decides the final order).
+
+### 12.1 Scalar subquery: compare with one number
+
+"Who earns more than the company average?"
+
+First, the inner query on its own:
+
+```sql
+SELECT AVG(salary) FROM employees;
+```
+
+| AVG(salary)        |
+| ------------------ |
+| 122083.33333333333 |
+
+Now put it inside the outer query:
+
+```sql
+SELECT name, salary
+FROM employees
+WHERE salary > (SELECT AVG(salary) FROM employees);
+```
+
+| name         | salary |
+| ------------ | ------ |
+| Asha Rao     | 250000 |
+| Vikram Shah  | 180000 |
+| Priya Nair   | 150000 |
+| Dev Malhotra | 135000 |
+
+**Why do we need a subquery here?** You might try `WHERE salary > AVG(salary)`. That's an error: WHERE works on one row at a time (lesson 8), and an aggregate needs all rows. The subquery works out the average first and hands WHERE a plain number.
+
+The same trick finds the top earner:
+
+```sql
+SELECT name, salary
+FROM employees
+WHERE salary = (SELECT MAX(salary) FROM employees);
+```
+
+| name     | salary |
+| -------- | ------ |
+| Asha Rao | 250000 |
+
+And a subquery can sit inside a subquery. The **second highest** salary is "the biggest salary that is less than the biggest salary":
+
+```sql
+SELECT name, salary
+FROM employees
+WHERE salary = (SELECT MAX(salary) FROM employees
+                WHERE salary < (SELECT MAX(salary) FROM employees));
+```
+
+| name        | salary |
+| ----------- | ------ |
+| Vikram Shah | 180000 |
+
+This version also handles ties better than `LIMIT 1 OFFSET 1`: if two people shared the top salary, OFFSET 1 would give you the top salary again.
+
+### 12.2 List subquery with IN
+
+"Who works in a Bengaluru department?" The employees table has no location, only dept_id. So first get the Bengaluru department ids:
+
+```sql
+SELECT dept_id FROM departments WHERE location = 'Bengaluru';
+```
+
+| dept_id |
+| ------- |
+| 1       |
+| 4       |
+
+Then use that list with IN:
+
+```sql
+SELECT name
+FROM employees
+WHERE dept_id IN (SELECT dept_id FROM departments WHERE location = 'Bengaluru');
+```
+
+| name         |
+| ------------ |
+| Asha Rao     |
+| Vikram Shah  |
+| Neha Gupta   |
+| Rahul Verma  |
+| Rohan Joshi  |
+| Dev Malhotra |
+
+It is exactly the same as writing `WHERE dept_id IN (1, 4)` by hand, except that the database finds the list for you. If HR moves to Pune tomorrow, the subquery version still gives the right answer.
+
+Another one: customers who placed at least one big order (30,000 or more):
+
+```sql
+SELECT name
+FROM customers
+WHERE customer_id IN (SELECT customer_id FROM orders WHERE amount >= 30000);
+```
+
+| name        |
+| ----------- |
+| Ravi Kumar  |
+| John Dsouza |
+| Aman Singh  |
+
+Notice each customer shows **once**, even if they had several big orders. IN only asks "is it in the list?". A JOIN would have repeated the customer once per matching order.
+
+### 12.3 Derived table: a query used as a table (in FROM)
+
+Sometimes you want to work with a **summary** as if it were a table. Put the summary query in FROM and give it a name.
+
+Step 1, the summary on its own (total spent per customer):
+
+```sql
+SELECT customer_id, SUM(amount) AS total
+FROM orders
+GROUP BY customer_id;
+```
+
+| customer_id | total |
+| ----------- | ----- |
+| 1           | 81800 |
+| 2           | 26000 |
+| 3           | 64600 |
+| 4           | 20500 |
+| 5           | 90000 |
+
+Step 2, treat it as a table called `t` and join it to customers to get names:
+
+```sql
+SELECT c.name, t.total
+FROM (SELECT customer_id, SUM(amount) AS total
+      FROM orders
+      GROUP BY customer_id) AS t
+JOIN customers c ON c.customer_id = t.customer_id
+ORDER BY t.total DESC;
+```
+
+| name          | total |
+| ------------- | ----- |
+| Aman Singh    | 90000 |
+| Ravi Kumar    | 81800 |
+| John Dsouza   | 64600 |
+| Fatima Sheikh | 26000 |
+| Lakshmi Menon | 20500 |
+
+```
+   orders (15 rows)
+        |
+        |  GROUP BY customer_id, SUM(amount)
+        v
+   t (5 rows: customer_id, total)  ---JOIN--->  customers (names)
+                                                    |
+                                                    v
+                                          name + total, biggest first
+```
+
+A derived table is also the fix for "**I can't use my alias in WHERE**" (lesson 8). The alias is born inside the inner query, so the outer query can filter on it:
+
+```sql
+SELECT dept_id, avg_sal
+FROM (SELECT dept_id, AVG(salary) AS avg_sal
+      FROM employees
+      GROUP BY dept_id) AS d
+WHERE avg_sal > 100000;
+```
+
+| dept_id | avg_sal            |
+| ------- | ------------------ |
+| 1       | 161000.0           |
+| 2       | 111666.66666666667 |
+
+(You could also write this with HAVING. Both are fine.)
+
+### 12.4 EXISTS and NOT EXISTS
+
+`EXISTS (subquery)` is true if the subquery returns **at least one row**. It doesn't care what the row contains, which is why people write `SELECT 1` inside.
+
+Customers who have at least one cancelled order:
+
+```sql
+SELECT c.name
+FROM customers c
+WHERE EXISTS (SELECT 1 FROM orders o
+              WHERE o.customer_id = c.customer_id
+                AND o.status = 'cancelled');
+```
+
+| name          |
+| ------------- |
+| Fatima Sheikh |
+| John Dsouza   |
+
+Products that have **never** been ordered:
+
+```sql
+SELECT p.name
+FROM products p
+WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.product_id = p.product_id);
+```
+
+| name      |
+| --------- |
+| Bookshelf |
+
+EXISTS can stop looking as soon as it finds one row, so it is often quick. You met it already in lesson 10 as the "semi join" and "anti join".
+
+### 12.5 Subquery in SELECT: one extra value per row
+
+A scalar subquery can also be a **column**. Here it counts each customer's orders:
+
+```sql
+SELECT c.name,
+       (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.customer_id) AS order_count
+FROM customers c;
+```
+
+| name          | order_count |
+| ------------- | ----------- |
+| Ravi Kumar    | 4           |
+| Fatima Sheikh | 3           |
+| John Dsouza   | 3           |
+| Lakshmi Menon | 3           |
+| Aman Singh    | 2           |
+| Pooja Reddy   | 0           |
+
+Nice detail: Pooja has no orders and still shows up, with **0**. That's because COUNT(\*) of no rows is 0. (With an INNER JOIN and GROUP BY, Pooja would vanish. You'd need a LEFT JOIN and `COUNT(o.order_id)`.)
+
+The same idea for departments:
+
+```sql
+SELECT d.dept_name,
+       (SELECT COUNT(*) FROM employees e WHERE e.dept_id = d.dept_id) AS headcount
+FROM departments d;
+```
+
+| dept_name   | headcount |
+| ----------- | --------- |
+| Engineering | 5         |
+| Sales       | 3         |
+| Marketing   | 2         |
+| HR          | 1         |
+| Legal       | 0         |
+
+Careful: if the subquery is **SUM** or **MAX** instead of COUNT, "no rows" gives **NULL**, not 0. Wrap it in `COALESCE(..., 0)` if you want 0.
+
+### 12.6 NULL and empty-result traps
+
+These are the subquery questions interviewers love.
+
+**Trap 1: NOT IN with a NULL in the list returns nothing.**
+
+"Which departments have no employees?" Legal should be the answer. But:
+
+```sql
+SELECT dept_name FROM departments
+WHERE dept_id NOT IN (SELECT dept_id FROM employees);
+```
+
+| dept_name |
+| --------- |
+
+**Empty!** Ananya's dept_id is NULL, so the list is `(1, 1, ..., 4, NULL)`. For Legal, SQL asks "is 5 different from 1 AND from 2 AND ... AND from NULL?". "5 <> NULL" is unknown, so the whole thing is unknown, and the row is dropped. Every row is dropped the same way.
+
+Two fixes:
+
+```sql
+-- Fix A: remove NULLs from the list
+SELECT dept_name FROM departments
+WHERE dept_id NOT IN (SELECT dept_id FROM employees WHERE dept_id IS NOT NULL);
+
+-- Fix B (better habit): NOT EXISTS, which never has this problem
+SELECT d.dept_name FROM departments d
+WHERE NOT EXISTS (SELECT 1 FROM employees e WHERE e.dept_id = d.dept_id);
+```
+
+Both give:
+
+| dept_name |
+| --------- |
+| Legal     |
+
+(`IN` with a NULL in the list is fine. Only `NOT IN` breaks.)
+
+**Trap 2: a scalar subquery that finds no rows gives NULL.**
+
+Legal (dept 5) has nobody, so this inner query returns no rows:
+
+```sql
+SELECT name FROM employees
+WHERE salary > (SELECT salary FROM employees WHERE dept_id = 5);
+```
+
+| name |
+| ---- |
+
+No error, just nothing back, because `salary > NULL` is unknown for everyone.
+
+**Trap 3: a scalar subquery that finds more than one row.**
+
+Dept 1 has 5 people, so this "single value" is really 5 values:
+
+```sql
+SELECT name FROM employees
+WHERE salary = (SELECT salary FROM employees WHERE dept_id = 1);
+```
+
+| name     |
+| -------- |
+| Asha Rao |
+
+- **SQLite** quietly uses the **first** row it finds and carries on (that's why we got Asha). Dangerous, because you get no warning.
+- **PostgreSQL, MySQL, SQL Server, Oracle** stop with an error like _"more than one row returned by a subquery used as an expression"_.
+
+Fix: use `IN` if you meant "any of them", or make the inner query return one value with `MAX`, `MIN`, `AVG` or a tighter WHERE.
+
+### 12.8 Which tool when?
+
+| You want                                                 | Good choice                                                     |
+| -------------------------------------------------------- | --------------------------------------------------------------- |
+| Compare each row with one overall number (average, max)  | Scalar subquery in WHERE                                        |
+| "Is my value in that other table's list?"                | `IN (subquery)` or `EXISTS`                                     |
+| "Is it **not** in that list?"                            | `NOT EXISTS` (safe with NULLs)                                  |
+| Filter or join on a summary (totals, averages per group) | Derived table in FROM                                           |
+| An extra count or value per row, keeping rows with zero  | Subquery in SELECT, or LEFT JOIN + GROUP BY                     |
+| Columns from both tables side by side                    | JOIN (a subquery in WHERE can't show the other table's columns) |
+
+### Common mistakes
+
+- Forgetting the brackets around the subquery.
+- Writing `WHERE salary > AVG(salary)` instead of using a subquery. Aggregates aren't allowed in WHERE.
+- Using `=` when the subquery can return many rows. Use `IN`, or make it return one value.
+- Using `NOT IN` when the subquery's column can be NULL. Use `NOT EXISTS`.
+- Forgetting the alias on a derived table (`FROM (...) AS t`). Some databases refuse to run.
+- Expecting a SUM or MAX subquery to return 0 when there are no rows. It returns NULL.
+- Trying to show columns from the inner query in the outer SELECT. With `IN` or `EXISTS` you can't; use a JOIN or a derived table.
+
+---
+
+## Lesson 13: Changing data: INSERT, UPDATE, DELETE
+
+### The idea in simple words
+
+So far every query only **read** data. This lesson **changes** it. There are three commands, and they belong to the **DML** family from lesson 1 (Data Manipulation Language):
+
+| Command  | What it does                                  | Everyday example            |
+| -------- | --------------------------------------------- | --------------------------- |
+| `INSERT` | adds new rows                                 | a new customer signs up     |
+| `UPDATE` | changes values in rows that are already there | someone gets a raise        |
+| `DELETE` | removes rows                                  | throw away cancelled orders |
+
+```
+   INSERT                 UPDATE                   DELETE
+   +--------+             +--------+               +--------+
+   | row 1  |             | row 1  |               | row 1  |
+   | row 2  |             | row 2* |  <- changed   | ~~~~~~ |  <- gone
+   | row 3  |             | row 3  |               | row 3  |
+   | row 4  | <- new      +--------+               +--------+
+   +--------+
+```
+
+The big danger in this lesson: **UPDATE and DELETE without WHERE hit every row.** There is no "are you sure?" box.
+
+> Every example below starts again from the original sample data, the same way the course's sandbox does. So a DELETE in one example doesn't affect the next.
+
+### Syntax
+
+```sql
+-- Add rows
+INSERT INTO table (col1, col2, ...) VALUES (v1, v2, ...);
+INSERT INTO table (col1, col2) VALUES (a, b), (c, d);       -- several rows at once
+INSERT INTO table (col1, col2) SELECT x, y FROM other ...;  -- copy rows from a query
+
+-- Change rows
+UPDATE table SET col1 = new_value, col2 = new_value WHERE condition;
+
+-- Remove rows
+DELETE FROM table WHERE condition;
+```
+
+### 13.1 INSERT: adding rows
+
+Products before:
+
+| product_id | name       | category    | price |
+| ---------- | ---------- | ----------- | ----- |
+| 1          | Laptop     | Electronics | 60000 |
+| 2          | Headphones | Electronics | 3000  |
+| 3          | Desk Chair | Furniture   | 8000  |
+| 4          | Coffee Mug | Kitchen     | 400   |
+| 5          | Notebook   | Stationery  | 150   |
+| 6          | Monitor    | Electronics | 15000 |
+| 7          | Bookshelf  | Furniture   | 12000 |
+
+Add two products in one go, then look:
+
+```sql
+INSERT INTO products (product_id, name, category, price)
+VALUES (8, 'Pen', 'Stationery', 20),
+       (9, 'Lamp', 'Furniture', 1800);
+
+SELECT * FROM products;
+```
+
+| product_id | name       | category    | price |
+| ---------- | ---------- | ----------- | ----- |
+| 1          | Laptop     | Electronics | 60000 |
+| 2          | Headphones | Electronics | 3000  |
+| 3          | Desk Chair | Furniture   | 8000  |
+| 4          | Coffee Mug | Kitchen     | 400   |
+| 5          | Notebook   | Stationery  | 150   |
+| 6          | Monitor    | Electronics | 15000 |
+| 7          | Bookshelf  | Furniture   | 12000 |
+| 8          | Pen        | Stationery  | 20    |
+| 9          | Lamp       | Furniture   | 1800  |
+
+How to read it: the **column list** and the **values** line up by position.
+
+```
+   (product_id, name,   category,     price)
+        |        |          |            |
+   (    8,     'Pen', 'Stationery',     20 )
+```
+
+**Leave out a column and it gets NULL** (or its DEFAULT, see lesson 14):
+
+```sql
+INSERT INTO products (product_id, name) VALUES (9, 'Stapler');
+```
+
+| product_id | name    | category | price |
+| ---------- | ------- | -------- | ----- |
+| 9          | Stapler | NULL     | NULL  |
+
+**Skipping the column list** works if you give a value for every column, in the table's order:
+
+```sql
+INSERT INTO products VALUES (8, 'Keyboard', 'Electronics', 2500);
+```
+
+It works, but it's fragile. If someone adds a column to the table later, this line breaks. Always writing the column list is the better habit.
+
+**Copy rows from a query** (great for archiving):
+
+```sql
+CREATE TABLE orders_archive AS SELECT * FROM orders WHERE 0;   -- empty copy of the structure
+INSERT INTO orders_archive SELECT * FROM orders WHERE status = 'cancelled';
+SELECT order_id, status FROM orders_archive;
+```
+
+| order_id | status    |
+| -------- | --------- |
+| 104      | cancelled |
+| 111      | cancelled |
+
+(`WHERE 0` is always false, so the first line copies the columns but no rows.)
+
+### 13.2 UPDATE: changing rows
+
+Give HR (dept 4) a 5,000 raise. Before:
+
+| name        | salary |
+| ----------- | ------ |
+| Rohan Joshi | 85000  |
+
+```sql
+UPDATE employees SET salary = salary + 5000 WHERE dept_id = 4;
+SELECT name, salary FROM employees WHERE dept_id = 4;
+```
+
+| name        | salary |
+| ----------- | ------ |
+| Rohan Joshi | 90000  |
+
+`SET salary = salary + 5000` means "take the **old** salary, add 5000, store it". The right side always uses the old value.
+
+**Change several columns at once** with commas. Move Ananya (emp 11) into Sales with a new salary:
+
+```sql
+UPDATE employees
+SET dept_id = 2, salary = 100000
+WHERE emp_id = 11
+RETURNING emp_id, name, dept_id, salary;
+```
+
+| emp_id | name        | dept_id | salary |
+| ------ | ----------- | ------- | ------ |
+| 11     | Ananya Bose | 2       | 100000 |
+
+**Update using another table.** Everyone in a Bengaluru department gets 10,000 more. The WHERE uses a subquery from lesson 12:
+
+```sql
+UPDATE employees
+SET salary = salary + 10000
+WHERE dept_id IN (SELECT dept_id FROM departments WHERE location = 'Bengaluru')
+RETURNING name, salary;
+```
+
+| name         | salary |
+| ------------ | ------ |
+| Asha Rao     | 260000 |
+| Vikram Shah  | 190000 |
+| Neha Gupta   | 130000 |
+| Rahul Verma  | 130000 |
+| Rohan Joshi  | 95000  |
+| Dev Malhotra | 145000 |
+
+**The value itself can come from a subquery.** Set Asha's salary equal to Vikram's:
+
+```sql
+UPDATE employees
+SET salary = (SELECT salary FROM employees WHERE emp_id = 2)
+WHERE emp_id = 1;
+```
+
+| name        | salary |
+| ----------- | ------ |
+| Asha Rao    | 180000 |
+| Vikram Shah | 180000 |
+
+**Filling in NULLs.** Give every employee with no email a placeholder. Remember lesson 3: use `IS NULL`.
+
+```sql
+UPDATE employees SET email = 'unknown@corp.in' WHERE email = NULL;   -- changes 0 rows!
+UPDATE employees SET email = 'unknown@corp.in' WHERE email IS NULL;  -- changes 3 rows
+SELECT emp_id, name, email FROM employees WHERE email = 'unknown@corp.in';
+```
+
+| emp_id | name        | email           |
+| ------ | ----------- | --------------- |
+| 4      | Rahul Verma | unknown@corp.in |
+| 7      | Sara Khan   | unknown@corp.in |
+| 11     | Ananya Bose | unknown@corp.in |
+
+The `= NULL` version doesn't give an error. It just quietly changes nothing, which is worse.
+
+### 13.3 The "percent raise" trap: decimals sneak in
+
+Give department 3 a 10% raise:
+
+```sql
+UPDATE employees SET salary = salary * 1.1 WHERE dept_id = 3;
+SELECT emp_id, name, salary FROM employees WHERE dept_id = 3;
+```
+
+| emp_id | name       | salary             |
+| ------ | ---------- | ------------------ |
+| 8      | Kiran Das  | 121000.00000000001 |
+| 9      | Meera Iyer | 77000              |
+
+Kiran's salary is now `121000.00000000001`. The computer can't store 1.1 exactly (more on this in lesson 14), so tiny errors creep in. Two common fixes:
+
+```sql
+UPDATE employees SET salary = salary * 11 / 10 WHERE dept_id = 3;      -- whole-number maths
+UPDATE employees SET salary = ROUND(salary * 1.1) WHERE dept_id = 3;   -- round it off
+```
+
+With the first fix:
+
+| emp_id | name       | salary |
+| ------ | ---------- | ------ |
+| 8      | Kiran Das  | 121000 |
+| 9      | Meera Iyer | 77000  |
+
+(Careful with the first fix on numbers that don't divide evenly: integer division drops the remainder, as in lesson 5. For money, real systems use a DECIMAL column, see lesson 14.)
+
+### 13.4 DELETE: removing rows
+
+The safe way: **look first, then delete.**
+
+Step 1, run the WHERE as a SELECT and check what you'd hit:
+
+```sql
+SELECT order_id, customer_id, status FROM orders WHERE status = 'cancelled';
+```
+
+| order_id | customer_id | status    |
+| -------- | ----------- | --------- |
+| 104      | 3           | cancelled |
+| 111      | 2           | cancelled |
+
+Step 2, happy with that? Change `SELECT ...` into `DELETE` and keep the same WHERE:
+
+```sql
+DELETE FROM orders WHERE status = 'cancelled';
+SELECT COUNT(*) AS orders_left FROM orders;
+```
+
+| orders_left |
+| ----------- |
+| 13          |
+
+15 orders before, 2 deleted, 13 left.
+
+With `RETURNING` you can see exactly what was removed:
+
+```sql
+DELETE FROM orders WHERE status = 'cancelled' RETURNING order_id, amount;
+```
+
+| order_id | amount |
+| -------- | ------ |
+| 104      | 1600   |
+| 111      | 3000   |
+
+**DELETE vs TRUNCATE vs DROP** (you'll be asked this):
+
+| Command                   | Removes                           | Can use WHERE?   | Table still exists? |
+| ------------------------- | --------------------------------- | ---------------- | ------------------- |
+| `DELETE FROM t WHERE ...` | the matching rows                 | yes              | yes                 |
+| `DELETE FROM t`           | all rows, one by one              | (no WHERE = all) | yes                 |
+| `TRUNCATE TABLE t`        | all rows, very fast               | no               | yes                 |
+| `DROP TABLE t`            | the rows **and** the table itself | no               | **no**              |
+
+SQLite has no TRUNCATE. PostgreSQL, MySQL, SQL Server and Oracle do.
+
+**Deleting a row that other rows point to.** Ravi (customer 1) has 4 orders. What happens if you delete Ravi?
+
+- In SQLite with foreign key checks **off** (its default), the delete just works, and the 4 orders are left pointing at a customer who no longer exists. These are called **orphan rows**.
+- With `PRAGMA foreign_keys = ON;` the same delete fails: `FOREIGN KEY constraint failed`. The database protects you.
+
+Lesson 14 explains foreign keys properly.
+
+### 13.5 The disaster: UPDATE or DELETE without WHERE
+
+```sql
+UPDATE employees SET salary = salary + 1000;
+SELECT changes();
+```
+
+| changes() |
+| --------- |
+| 12        |
+
+All 12 employees got the raise, not just the one you meant. `DELETE FROM orders;` would wipe every order. Both run instantly with no warning.
+
+```
+   UPDATE employees SET salary = 0              <- forgot WHERE
+   -------------------------------------------
+   every single row: salary = 0     (no undo button)
+```
+
+Habits that save you:
+
+1. Write the WHERE **first**, as a SELECT. Check the row count.
+2. Then turn it into UPDATE or DELETE, keeping the same WHERE.
+3. For risky changes, use a **transaction**: `BEGIN;` ... check the result ... then `COMMIT;` to keep it or `ROLLBACK;` to undo it.
+4. Many tools (like MySQL Workbench's "safe updates" mode) refuse an UPDATE or DELETE without a WHERE on a key column. Leave that switched on.
+
+### 13.7 RETURNING: see what you changed
+
+`RETURNING` (SQLite 3.35+, PostgreSQL) makes INSERT, UPDATE and DELETE hand back rows like a SELECT:
+
+```sql
+DELETE FROM customers WHERE customer_id = 6 RETURNING *;
+```
+
+| customer_id | name        | city      | signup_date |
+| ----------- | ----------- | --------- | ----------- |
+| 6           | Pooja Reddy | Hyderabad | 2024-04-01  |
+
+Very useful in apps: after inserting a row, `RETURNING id` gives you the new id without a second query. SQL Server has a similar `OUTPUT` clause. MySQL has no RETURNING.
+
+### Common mistakes
+
+- **UPDATE or DELETE without WHERE.** Every row changes.
+- Writing `WHERE col = NULL` in an UPDATE or DELETE. Nothing matches; use `IS NULL`.
+- Values in a different order from the column list (or a different count: `4 values for 3 columns`).
+- Multiplying an integer column by a decimal like 1.1 and getting `121000.00000000001`.
+- Deleting a parent row (a customer) and leaving orphan child rows (their orders).
+- Thinking `DELETE FROM t` removes the table. It only empties it; `DROP TABLE` removes it.
+
+---
+
+## Lesson 14: Tables, keys and constraints
+
+### The idea in simple words
+
+Until now the tables already existed. This lesson is about **building** them and setting **rules** for what may go inside. These commands are the **DDL** family from lesson 1 (Data Definition Language).
+
+| Command        | What it does                                               |
+| -------------- | ---------------------------------------------------------- |
+| `CREATE TABLE` | make a new table: its columns, types and rules             |
+| `ALTER TABLE`  | change a table: add a column, rename it                    |
+| `DROP TABLE`   | delete the whole table                                     |
+| `CREATE VIEW`  | save a query under a name, and select from it like a table |
+
+A **constraint** is a rule the database checks on every INSERT and UPDATE. If the new data breaks the rule, the database **refuses** it with an error. Think of it as a strict security guard at the door of your table:
+
+```
+   INSERT a review with rating 9
+            |
+            v
+   +----------------------------------+
+   | guard: CHECK (rating 1 to 5)     |  --> "No! CHECK constraint failed"
+   +----------------------------------+
+            | (only good data passes)
+            v
+        reviews table
+```
+
+Why bother? Because an app has bugs, and people make typos. If the rule lives in the database, bad data can't get in, no matter which app or person writes it.
+
+The six rules you need:
+
+| Constraint                   | Rule                                                | Example                                              |
+| ---------------------------- | --------------------------------------------------- | ---------------------------------------------------- |
+| `PRIMARY KEY`                | unique and never NULL; identifies each row          | `review_id INTEGER PRIMARY KEY`                      |
+| `FOREIGN KEY` (`REFERENCES`) | the value must exist in another table               | `product_id INTEGER REFERENCES products(product_id)` |
+| `UNIQUE`                     | no two rows may have the same value (NULLs allowed) | `email TEXT UNIQUE`                                  |
+| `NOT NULL`                   | must have a value                                   | `name TEXT NOT NULL`                                 |
+| `CHECK`                      | must pass a condition                               | `CHECK (rating BETWEEN 1 AND 5)`                     |
+| `DEFAULT`                    | value to use when you don't give one                | `created TEXT DEFAULT CURRENT_DATE`                  |
+
+(DEFAULT doesn't refuse anything. It just fills in a value, so it's usually listed with the others.)
+
+### Syntax
+
+```sql
+CREATE TABLE table_name (
+  column_name  TYPE  [constraints],
+  column_name  TYPE  [constraints],
+  ...
+  [table constraints, e.g. PRIMARY KEY (a, b)]
+);
+
+ALTER TABLE table_name ADD COLUMN column_name TYPE [DEFAULT ...];
+ALTER TABLE table_name RENAME TO new_name;
+ALTER TABLE table_name RENAME COLUMN old TO new;
+
+DROP TABLE table_name;               -- error if it doesn't exist
+DROP TABLE IF EXISTS table_name;     -- no error
+
+CREATE VIEW view_name AS SELECT ...;
+```
+
+### 14.1 Create a table and fill it
+
+A `reviews` table where every review belongs to a real product and has a rating from 1 to 5:
+
+```sql
+CREATE TABLE reviews (
+  review_id  INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products(product_id),
+  rating     INTEGER CHECK (rating BETWEEN 1 AND 5),
+  comment    TEXT,
+  created    TEXT DEFAULT CURRENT_DATE
+);
+
+INSERT INTO reviews (product_id, rating, comment)
+VALUES (1, 5, 'Fast'), (2, 4, 'Good bass');
+
+SELECT * FROM reviews;
+```
+
+| review_id | product_id | rating | comment   | created    |
+| --------- | ---------- | ------ | --------- | ---------- |
+| 1         | 1          | 5      | Fast      | 2026-12-16 |
+| 2         | 2          | 4      | Good bass | 2026-12-16 |
+
+(`created` shows whatever today's date is when you run it.)
+
+Notice what we **didn't** type:
+
+- **review_id**: In SQLite, an `INTEGER PRIMARY KEY` fills itself with the next number (1, 2, 3...). Other databases write this as `SERIAL` or `GENERATED ALWAYS AS IDENTITY` (PostgreSQL), `AUTO_INCREMENT` (MySQL) or `IDENTITY(1,1)` (SQL Server).
+- **created**: `DEFAULT CURRENT_DATE` filled in today's date.
+
+Reading the column line by line:
+
+```
+   product_id  INTEGER  NOT NULL  REFERENCES products(product_id)
+   ----------  -------  --------  ---------------------------------
+   name        type     rule 1    rule 2: must exist in products
+```
+
+### 14.2 Constraints saying "no"
+
+Each of these is refused. The error message tells you which rule was broken.
+
+**CHECK:** rating 6 is outside 1 to 5.
+
+```sql
+INSERT INTO reviews (product_id, rating) VALUES (3, 6);
+```
+
+`Error: CHECK constraint failed: rating BETWEEN 1 AND 5`
+
+**NOT NULL:** no product given.
+
+```sql
+INSERT INTO reviews (rating, comment) VALUES (4, 'No product');
+```
+
+`Error: NOT NULL constraint failed: reviews.product_id`
+
+**PRIMARY KEY:** review 1 already exists.
+
+```sql
+INSERT INTO reviews (review_id, product_id, rating) VALUES (1, 4, 3);
+```
+
+`Error: UNIQUE constraint failed: reviews.review_id`
+
+**UNIQUE and NOT NULL together**, the classic "email must be unique and present" rule:
+
+```sql
+CREATE TABLE users (
+  user_id INTEGER PRIMARY KEY,
+  email   TEXT NOT NULL UNIQUE,
+  name    TEXT
+);
+INSERT INTO users (email, name) VALUES ('a@x.in', 'A');   -- OK
+INSERT INTO users (email, name) VALUES ('a@x.in', 'B');   -- Error: UNIQUE constraint failed: users.email
+INSERT INTO users (name) VALUES ('C');                    -- Error: NOT NULL constraint failed: users.email
+```
+
+**The NULL trap with CHECK:** this one is **allowed**:
+
+```sql
+INSERT INTO reviews (product_id, rating, comment) VALUES (3, NULL, 'No rating given');
+```
+
+| review_id | product_id | rating | comment         | created    |
+| --------- | ---------- | ------ | --------------- | ---------- |
+| 3         | 3          | NULL   | No rating given | 2026-12-16 |
+
+`NULL BETWEEN 1 AND 5` is **unknown**, not false. A CHECK only refuses a row when the result is **false**, so NULL slips through. (WHERE is the opposite: it keeps only true. Same three-valued logic as lesson 3.) If a rating is required, add `NOT NULL` as well.
+
+### 14.3 PRIMARY KEY and composite keys
+
+A **primary key** is the column (or columns) that tells one row from every other row. Every table should have one.
+
+- Unique: no two rows share it.
+- Not NULL: every row has one.
+- Only **one** primary key per table (but it can be made of several columns).
+
+A **composite key** uses two or more columns together. Think of an order with several products in it: the same order can appear many times, and the same product can appear many times, but the **pair** (order, product) should appear only once.
+
+```sql
+CREATE TABLE order_items (
+  order_id   INTEGER,
+  product_id INTEGER,
+  qty        INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (order_id, product_id)
+);
+INSERT INTO order_items (order_id, product_id) VALUES (101, 1), (101, 2), (102, 1);
+SELECT * FROM order_items;
+```
+
+| order_id | product_id | qty |
+| -------- | ---------- | --- |
+| 101      | 1          | 1   |
+| 101      | 2          | 1   |
+| 102      | 1          | 1   |
+
+Order 101 appears twice and product 1 appears twice. That's fine, because each **pair** is different. But adding (101, 1) again fails:
+
+```sql
+INSERT INTO order_items VALUES (101, 1, 3);
+```
+
+`Error: UNIQUE constraint failed: order_items.order_id, order_items.product_id`
+
+(If you want to change the quantity instead, that's a job for an UPDATE or an upsert from lesson 13.)
+
+**Surrogate key vs natural key:**
+
+|                | Surrogate key                       | Natural key                           |
+| -------------- | ----------------------------------- | ------------------------------------- |
+| What it is     | a meaningless id: 1, 2, 3 or a UUID | a real-world value: PAN, email, phone |
+| Example        | `emp_id`                            | `email`                               |
+| Can it change? | never                               | yes (people change emails and phones) |
+| Verdict        | **the safer default**               | keep it as a `UNIQUE` column instead  |
+
+If email were the primary key, every order, review and log row that points to a user would need fixing when that user changes their email. With a surrogate id, you change one cell.
+
+### 14.4 Foreign keys: links between tables
+
+A **foreign key** says "this value must exist in that other table". `employees.dept_id REFERENCES departments(dept_id)` means every employee's dept_id must be a real department (or NULL).
+
+```
+   departments                      employees
+   +---------+-------------+        +--------+------------+---------+
+   | dept_id | dept_name   |        | emp_id | name       | dept_id |
+   +---------+-------------+        +--------+------------+---------+
+   |    1    | Engineering | <----- |   1    | Asha Rao   |    1    |
+   |    2    | Sales       | <----- |   6    | Priya Nair |    2    |
+   |    5    | Legal       |        |   50   | Test       |   99    |  <- no dept 99: refused
+   +---------+-------------+        +--------+------------+---------+
+     parent table                     child table (has the foreign key)
+```
+
+**What happens to the children when the parent is deleted?** You choose when you create the foreign key:
+
+| Option                             | Delete a customer, and their orders...       |
+| ---------------------------------- | -------------------------------------------- |
+| (default) `NO ACTION` / `RESTRICT` | the delete is **blocked** while orders exist |
+| `ON DELETE CASCADE`                | are **deleted too**                          |
+| `ON DELETE SET NULL`               | stay, but their customer_id becomes **NULL** |
+
+Tested with a small parent table holding Ravi (1) and Fatima (2):
+
+```sql
+CREATE TABLE parent  (id INTEGER PRIMARY KEY, name TEXT);
+CREATE TABLE child_c (id INTEGER PRIMARY KEY,
+                      parent_id INTEGER REFERENCES parent(id) ON DELETE CASCADE);
+CREATE TABLE child_n (id INTEGER PRIMARY KEY,
+                      parent_id INTEGER REFERENCES parent(id) ON DELETE SET NULL);
+INSERT INTO parent  VALUES (1, 'Ravi'), (2, 'Fatima');
+INSERT INTO child_c VALUES (10, 1), (11, 1), (12, 2);
+INSERT INTO child_n VALUES (20, 1), (21, 2);
+
+DELETE FROM parent WHERE id = 1;
+```
+
+`child_c` (CASCADE) afterwards: rows 10 and 11 went with Ravi.
+
+| id  | parent_id |
+| --- | --------- |
+| 12  | 2         |
+
+`child_n` (SET NULL) afterwards: row 20 stayed, but lost its parent.
+
+| id  | parent_id |
+| --- | --------- |
+| 20  | NULL      |
+| 21  | 2         |
+
+And with the default (no ON DELETE), deleting a parent that still has children gives `FOREIGN KEY constraint failed`. That's the same thing that blocks deleting Ravi from the real customers table while his orders exist.
+
+**Real world:** delete a user, and CASCADE removes their saved addresses and cart (they're meaningless alone). For orders and invoices, block the delete (or mark the user inactive instead), because you must keep financial records.
+
+### 14.5 Choosing types (and why never FLOAT for money)
+
+| Kind of data          | Common type                       | Notes                                 |
+| --------------------- | --------------------------------- | ------------------------------------- |
+| whole numbers         | `INTEGER`, `BIGINT`               | BIGINT for very large ids or counts   |
+| money, exact decimals | `DECIMAL(10,2)` / `NUMERIC(10,2)` | 10 digits in total, 2 after the point |
+| short text            | `VARCHAR(n)`                      | up to n characters                    |
+| long text             | `TEXT`                            |                                       |
+| dates and times       | `DATE`, `TIMESTAMP`               |                                       |
+| yes/no                | `BOOLEAN`                         | MySQL uses TINYINT(1) underneath      |
+| approximate decimals  | `FLOAT`, `REAL`, `DOUBLE`         | scientific values, **never money**    |
+
+Why never FLOAT for money? A float stores a very close **approximation**, not the exact number:
+
+```sql
+SELECT 0.1 + 0.2 AS total, 0.1 + 0.2 = 0.3 AS is_equal;
+```
+
+| total               | is_equal |
+| ------------------- | -------- |
+| 0.30000000000000004 | 0        |
+
+`0` means false. Add up a million payments like this and the paise stop matching. That's the same thing that turned Kiran's raise into `121000.00000000001` in lesson 13. `DECIMAL(10,2)` stores the digits exactly. (Some systems store money as a whole number of paise in an INTEGER instead, which is exact too.)
+
+### 14.6 ALTER TABLE: changing a table
+
+Add a column. Old rows get the DEFAULT (or NULL if there is none):
+
+```sql
+ALTER TABLE customers ADD COLUMN tier TEXT DEFAULT 'silver';
+SELECT name, tier FROM customers;
+```
+
+| name          | tier   |
+| ------------- | ------ |
+| Ravi Kumar    | silver |
+| Fatima Sheikh | silver |
+| John Dsouza   | silver |
+| Lakshmi Menon | silver |
+| Aman Singh    | silver |
+| Pooja Reddy   | silver |
+
+Add a column with no default, then fill one value with a normal UPDATE:
+
+```sql
+ALTER TABLE customers ADD COLUMN phone TEXT;
+UPDATE customers SET phone = '98450 00000' WHERE customer_id = 1;
+SELECT customer_id, name, phone FROM customers;
+```
+
+| customer_id | name          | phone       |
+| ----------- | ------------- | ----------- |
+| 1           | Ravi Kumar    | 98450 00000 |
+| 2           | Fatima Sheikh | NULL        |
+| 3           | John Dsouza   | NULL        |
+| 4           | Lakshmi Menon | NULL        |
+| 5           | Aman Singh    | NULL        |
+| 6           | Pooja Reddy   | NULL        |
+
+(Phone numbers are stored as TEXT, not INTEGER: they can start with 0 or +, contain spaces, and you never do maths on them.)
+
+Rename a table. Every query that uses the old name now fails:
+
+```sql
+ALTER TABLE customers RENAME TO clients;
+SELECT COUNT(*) FROM clients;     -- 6
+SELECT COUNT(*) FROM customers;   -- Error: no such table: customers
+```
+
+### 14.7 DROP TABLE vs DELETE
+
+```sql
+CREATE TABLE tmp AS SELECT * FROM products;
+DELETE FROM tmp;              -- table empty, still there
+SELECT COUNT(*) FROM tmp;     -- 0
+DROP TABLE tmp;               -- table gone
+SELECT COUNT(*) FROM tmp;     -- Error: no such table: tmp
+```
+
+Two safety words for scripts you run more than once:
+
+```sql
+DROP TABLE IF EXISTS reviews;                              -- no error if it's not there
+CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY); -- no error if it's already there
+CREATE TABLE products (x INTEGER);                          -- Error: table products already exists
+```
+
+### 14.8 Views: a saved query
+
+A **view** stores the **query**, not the data. Every time you select from it, the query runs again, so the numbers are always current.
+
+```sql
+CREATE VIEW dept_pay AS
+SELECT d.dept_name, COUNT(e.emp_id) AS people, SUM(e.salary) AS payroll
+FROM departments d
+LEFT JOIN employees e ON e.dept_id = d.dept_id
+GROUP BY d.dept_name;
+
+SELECT * FROM dept_pay ORDER BY payroll DESC;
+```
+
+| dept_name   | people | payroll |
+| ----------- | ------ | ------- |
+| Engineering | 5      | 805000  |
+| Sales       | 3      | 335000  |
+| Marketing   | 2      | 180000  |
+| HR          | 1      | 85000   |
+| Legal       | 0      | NULL    |
+
+Now move Ananya (who had no department) into Legal, and select from the view again. No need to recreate it:
+
+```sql
+UPDATE employees SET dept_id = 5 WHERE emp_id = 11;
+SELECT * FROM dept_pay ORDER BY payroll DESC;
+```
+
+| dept_name   | people | payroll |
+| ----------- | ------ | ------- |
+| Engineering | 5      | 805000  |
+| Sales       | 3      | 335000  |
+| Marketing   | 2      | 180000  |
+| HR          | 1      | 85000   |
+| Legal       | 1      | 60000   |
+
+Things to notice:
+
+- `COUNT(e.emp_id)` (not `COUNT(*)`) so Legal shows 0 instead of 1. Same trick as lessons 6 and 9.
+- Legal's payroll was **NULL**, not 0, because SUM of nothing is NULL. Wrap it as `COALESCE(SUM(e.salary), 0)` if you want 0.
+
+Why use views?
+
+- **Reuse:** write a long join once, select from it everywhere.
+- **Simplicity:** analysts query `dept_pay` without knowing the joins.
+- **Security:** give someone access to a view that hides the salary column, not to the whole table.
+
+(A **materialized view**, in PostgreSQL and Oracle, does store the result, so it's fast but must be refreshed. A normal view is always live.)
+
+### Common mistakes
+
+- Forgetting that SQLite ignores foreign keys until `PRAGMA foreign_keys = ON;`.
+- Thinking CHECK blocks NULL. It doesn't; add `NOT NULL` too.
+- Using FLOAT or REAL for money. Use `DECIMAL(10,2)` (or whole paise in an INTEGER).
+- Using a natural value that can change (email, phone) as the primary key.
+- Storing phone numbers or PIN codes as INTEGER. Leading zeros vanish; use TEXT.
+- Mixing up `DELETE FROM t` (empties it) and `DROP TABLE t` (removes it).
+- Expecting a view to hold a frozen copy of the data. It reruns the query each time.
+- Adding `ON DELETE CASCADE` without thinking, then deleting one customer and silently losing all their orders.
+- Renaming a table and forgetting about the queries and views that use the old name.
