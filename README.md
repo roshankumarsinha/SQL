@@ -1,4 +1,4 @@
-# SQL Notes: Lessons 1 to 14
+# SQL Notes: Lessons 1 to 16
 
 | #   | Lesson                                                                                 | One-line idea                                                                                  |
 | --- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -16,6 +16,8 @@
 | 12  | [Subqueries](#lesson-12-subqueries)                                                    | Queries inside queries: single values, lists, derived tables, EXISTS and correlated subqueries |
 | 13  | [Changing data: INSERT, UPDATE, DELETE](#lesson-13-changing-data-insert-update-delete) | Add, change and remove rows safely, plus upserts and RETURNING                                 |
 | 14  | [Tables, keys and constraints](#lesson-14-tables-keys-and-constraints)                 | Create and change tables, choose types and keys, and let constraints guard your data           |
+| 15  | [Indexes and query performance](#lesson-15-indexes-and-query-performance)              | Why some queries are instant and some crawl, and how to read a query plan                      |
+| 16  | [Transactions and ACID](#lesson-16-transactions-and-acid)                              | Group changes so they all happen or none do, and what isolation levels protect against         |
 
 ---
 
@@ -3704,3 +3706,481 @@ Why use views?
 - Expecting a view to hold a frozen copy of the data. It reruns the query each time.
 - Adding `ON DELETE CASCADE` without thinking, then deleting one customer and silently losing all their orders.
 - Renaming a table and forgetting about the queries and views that use the old name.
+
+---
+
+## Lesson 15: Indexes and query performance
+
+### The idea in simple words
+
+Imagine a 900-page textbook and someone asks, "Which pages talk about JOINs?"
+
+- **Without the index at the back**, you flip through all 900 pages. That's a **full table scan**: the database reads every row.
+- **With the index**, you look up "JOIN" (it's in alphabetical order), see "pages 212, 230", and jump straight there.
+
+A database **index** is exactly that: a separate, **sorted** list of a column's values, each pointing to where its row lives.
+
+```
+   orders table (in the order rows were added)        index on customer_id (sorted)
+   +----------+-------------+                          +-------------+-------------+
+   | order_id | customer_id |                          | customer_id | points to   |
+   +----------+-------------+                          +-------------+-------------+
+   |   101    |      1      |                          |      1      | 101,102,... |
+   |   102    |      1      |                          |      2      | 105,111,... |
+   |   103    |      2      |    <--- jump here ---    |      3      | ...         |
+   |   ...    |     ...     |                          |     ...     |             |
+   +----------+-------------+                          +-------------+-------------+
+```
+
+For 15 rows it makes no difference. For 15 crore rows it's the difference between milliseconds and minutes. Most databases store an index as a **B-tree**, a balanced tree where each step cuts the search down hugely. Finding one value among a crore of rows takes only a handful of steps (about log n, in O-notation terms).
+
+```
+                         [ 50 ]                    <- root
+                  /                \
+          [ 20 | 35 ]            [ 70 | 85 ]       <- branches
+          /    |    \            /    |    \
+      [..]   [..]   [..]      [..]   [..]   [..]   <- leaves point to the rows
+```
+
+**The price you pay:**
+
+- Every INSERT, UPDATE and DELETE must also update **every index** on that table. More indexes means slower writes.
+- Each index takes disk space.
+
+So: **index what you search on, not everything.**
+
+### Syntax
+
+```sql
+CREATE INDEX index_name ON table_name (column);
+CREATE INDEX index_name ON table_name (col1, col2);        -- composite
+CREATE UNIQUE INDEX index_name ON table_name (column);     -- also forbids duplicates
+DROP INDEX index_name;
+
+EXPLAIN QUERY PLAN SELECT ...;     -- SQLite: how will this query run?
+EXPLAIN SELECT ...;                -- MySQL
+EXPLAIN ANALYZE SELECT ...;        -- PostgreSQL (actually runs it and times it)
+```
+
+Index names are up to you. A common habit: `idx_<table>_<columns>`.
+
+### 15.1 Reading a query plan: SCAN vs SEARCH
+
+`EXPLAIN QUERY PLAN` doesn't run the query. It tells you **how** the database plans to run it. The two words to look for:
+
+| Word in the plan         | Meaning                             | Speed on big tables |
+| ------------------------ | ----------------------------------- | ------------------- |
+| `SCAN`                   | reads **every** row                 | slow                |
+| `SEARCH ... USING INDEX` | jumps straight to the matching rows | fast                |
+
+Without an index:
+
+```sql
+EXPLAIN QUERY PLAN SELECT * FROM orders WHERE customer_id = 1;
+```
+
+| detail      |
+| ----------- |
+| SCAN orders |
+
+Add an index and ask again:
+
+```sql
+CREATE INDEX idx_orders_customer ON orders(customer_id);
+EXPLAIN QUERY PLAN SELECT * FROM orders WHERE customer_id = 1;
+```
+
+| detail                                                        |
+| ------------------------------------------------------------- |
+| SEARCH orders USING INDEX idx_orders_customer (customer_id=?) |
+
+(SQLite's plan has a few more columns, `id`, `parent` and `notused`. Only `detail` matters, so these notes show just that.)
+
+**The primary key is already indexed.** You never need to index it yourself:
+
+```sql
+EXPLAIN QUERY PLAN SELECT * FROM orders WHERE order_id = 105;
+```
+
+| detail                                            |
+| ------------------------------------------------- |
+| SEARCH orders USING INTEGER PRIMARY KEY (rowid=?) |
+
+The same is true for UNIQUE columns: the database creates an index behind the scenes to check uniqueness quickly.
+
+### 15.2 What's worth indexing?
+
+Good candidates are columns that appear in:
+
+- `WHERE` filters, like `WHERE customer_id = 1`
+- `JOIN ... ON`, especially foreign keys like `orders.customer_id` (most databases do **not** index foreign keys for you; MySQL InnoDB is the exception)
+- `ORDER BY` and `GROUP BY`
+
+The best ones are **selective**: lots of different values, so each lookup finds only a few rows. An email column is very selective. A yes/no column where half the rows are "yes" isn't: the database would still read half the table, so the index barely helps.
+
+An index can also save a **sort**. Without one, ORDER BY needs an extra sorting step:
+
+```sql
+EXPLAIN QUERY PLAN SELECT * FROM orders ORDER BY customer_id;
+```
+
+| detail                       |
+| ---------------------------- |
+| SCAN orders                  |
+| USE TEMP B-TREE FOR ORDER BY |
+
+With `idx_orders_customer` in place, the rows can be read in index order, already sorted:
+
+| detail                                      |
+| ------------------------------------------- |
+| SCAN orders USING INDEX idx_orders_customer |
+
+### 15.3 Composite indexes and the leftmost prefix rule
+
+A **composite index** covers several columns, sorted by the first, then by the second inside it. Think of a **phone book** sorted by surname, then first name:
+
+- Find "Sharma" → easy (first column).
+- Find "Sharma, Priya" → easy (first, then second).
+- Find everyone called "Priya" → useless! The Priyas are scattered across every surname.
+
+### 15.4 Things that stop an index being used
+
+A query that **can** use an index is called **sargable** (from "Search ARGument ABLE"). These common habits make a query non-sargable:
+
+**1. A function wrapped around the column.** The index is sorted by `hire_date`, not by `strftime('%Y', hire_date)`, so the database has to calculate the function for every row.
+
+```sql
+CREATE INDEX idx_hire ON employees(hire_date);
+
+EXPLAIN QUERY PLAN
+SELECT name FROM employees WHERE strftime('%Y', hire_date) = '2021';
+```
+
+| detail         |
+| -------------- |
+| SCAN employees |
+
+Rewrite it as a **range on the bare column**:
+
+```sql
+EXPLAIN QUERY PLAN
+SELECT name FROM employees WHERE hire_date >= '2021-01-01' AND hire_date < '2022-01-01';
+```
+
+| detail                                                              |
+| ------------------------------------------------------------------- |
+| SEARCH employees USING INDEX idx_hire (hire_date>? AND hire_date<?) |
+
+Both versions return the same people:
+
+| name        | hire_date  |
+| ----------- | ---------- |
+| Neha Gupta  | 2021-01-15 |
+| Arjun Mehta | 2021-09-10 |
+
+The same goes for `UPPER(name) = 'RAVI KUMAR'`, `salary * 12 > 1000000` (write `salary > 1000000 / 12` instead) and so on. If you really must search on a function, many databases let you index the expression itself:
+
+```sql
+CREATE INDEX idx_upper ON customers(UPPER(name));
+EXPLAIN QUERY PLAN SELECT * FROM customers WHERE UPPER(name) = 'RAVI KUMAR';
+```
+
+| detail                                                  |
+| ------------------------------------------------------- |
+| SEARCH customers USING INDEX idx_upper (&lt;expr&gt;=?) |
+
+**2. LIKE starting with a wildcard.** `LIKE '%Kumar'` could match anywhere, so the sorted order is no help. `LIKE 'Ravi%'` fixes the start, so it **can** use an index.
+
+| Filter                | With an index on name                  |
+| --------------------- | -------------------------------------- |
+| `name = 'Ravi Kumar'` | `SEARCH ... USING INDEX`               |
+| `name LIKE 'Ravi%'`   | can use the index (see the note below) |
+| `name LIKE '%Kumar'`  | `SCAN customers`, always               |
+
+SQLite note: SQLite's LIKE ignores upper and lower case, so a plain index on `name` gave `SCAN` even for `LIKE 'Ravi%'`. It switched to `SEARCH ... USING INDEX` once the index was made case-insensitive (`ON customers(name COLLATE NOCASE)`). PostgreSQL and MySQL have their own versions of this detail, so always check the plan.
+
+For "contains this word" searches on big text, databases offer **full-text search** instead.
+
+### 15.5 A simple checklist for a slow query
+
+1. Run `EXPLAIN` (or `EXPLAIN QUERY PLAN`, or `EXPLAIN ANALYZE`). Look for `SCAN` on a big table.
+2. Is the filter or join column indexed? If not, add an index.
+3. Is the column wrapped in a function, or is there a leading `%`? Rewrite it to be sargable.
+4. Are you selecting only the columns you need? That may allow a covering index.
+
+**Real world:** a "My orders" page runs `WHERE customer_id = ? ORDER BY order_date DESC`. One composite index on `(customer_id, order_date)` handles the filter **and** the sort.
+
+### Common mistakes
+
+- Indexing every column "just in case". Writes get slower and space fills up.
+- Indexing a column with very few different values (yes/no, gender, status with 3 values) and expecting a big speed-up.
+- Creating `(status, customer_id)` when the queries filter on `customer_id` alone. Leftmost prefix rule.
+- Wrapping an indexed column in a function: `WHERE YEAR(order_date) = 2024`, `WHERE LOWER(email) = ...`.
+- `LIKE '%text%'` on a big table and wondering why it's slow.
+- Forgetting to index foreign key columns used in JOINs.
+- Adding the primary key to an index of its own. It's already indexed.
+- Never checking the plan, and guessing instead.
+
+---
+
+## Lesson 16: Transactions and ACID
+
+### The idea in simple words
+
+Sending ₹500 from Ravi to Fatima is really **two** changes:
+
+1. Take 500 out of Ravi's account.
+2. Put 500 into Fatima's account.
+
+What if the app crashes, or the power goes, **between** step 1 and step 2? Ravi has lost 500 and Fatima never got it. The money has simply vanished.
+
+A **transaction** wraps several statements into one unit: **all of them happen, or none of them do.**
+
+```
+   BEGIN;
+      take 500 from Ravi        \
+      give 500 to Fatima         >  one unit
+   COMMIT;                      /
+
+   crash in the middle?  -> the database undoes the half-done work
+   ROLLBACK;             -> you undo it yourself
+```
+
+| Command                          | Meaning                               |
+| -------------------------------- | ------------------------------------- |
+| `BEGIN` (or `START TRANSACTION`) | start the unit                        |
+| `COMMIT`                         | save everything since BEGIN, for good |
+| `ROLLBACK`                       | throw away everything since BEGIN     |
+| `SAVEPOINT name`                 | put a bookmark in the middle          |
+| `ROLLBACK TO name`               | undo back to the bookmark only        |
+
+Without BEGIN, most databases run each statement as its own tiny transaction that commits straight away (**autocommit**).
+
+This lesson uses the `accounts` table from the sample data:
+
+| account_id | holder | balance | version |
+| ---------- | ------ | ------- | ------- |
+| 1          | Ravi   | 5000    | 1       |
+| 2          | Fatima | 1000    | 1       |
+| 3          | John   | 2500    | 1       |
+
+It has a rule: `balance INTEGER CHECK (balance >= 0)`, so no account can go below zero.
+
+> As in lesson 13, every example starts again from the original data.
+
+### 16.1 A transfer that commits
+
+```sql
+BEGIN;
+UPDATE accounts SET balance = balance - 500 WHERE account_id = 1;
+UPDATE accounts SET balance = balance + 500 WHERE account_id = 2;
+COMMIT;
+
+SELECT * FROM accounts;
+```
+
+| account_id | holder | balance | version |
+| ---------- | ------ | ------- | ------- |
+| 1          | Ravi   | 4500    | 1       |
+| 2          | Fatima | 1500    | 1       |
+| 3          | John   | 2500    | 1       |
+
+The total is still 9000. Money moved; none appeared or vanished.
+
+**Why it matters: the same transfer without a transaction, with a typo.** The second UPDATE points at account 99, which doesn't exist:
+
+```sql
+UPDATE accounts SET balance = balance - 500 WHERE account_id = 1;
+UPDATE accounts SET balance = balance + 500 WHERE account_id = 99;   -- changes 0 rows, no error
+SELECT * FROM accounts;
+```
+
+| account_id | holder | balance | version |
+| ---------- | ------ | ------- | ------- |
+| 1          | Ravi   | 4500    | 1       |
+| 2          | Fatima | 1000    | 1       |
+| 3          | John   | 2500    | 1       |
+
+Ravi lost 500 and nobody got it. Inside a transaction, the app would notice "0 rows changed" and ROLLBACK.
+
+### 16.2 ROLLBACK: changed your mind
+
+```sql
+BEGIN;
+DELETE FROM accounts;
+SELECT COUNT(*) AS during FROM accounts;
+ROLLBACK;
+SELECT COUNT(*) AS after_rollback FROM accounts;
+```
+
+| during |
+| ------ |
+| 0      |
+
+| after_rollback |
+| -------------- |
+| 3              |
+
+Inside the transaction the table looked empty. After ROLLBACK, all 3 accounts are back. This is the safety net lesson 13 mentioned for risky UPDATEs and DELETEs: `BEGIN`, make the change, check it with a SELECT, then `COMMIT` or `ROLLBACK`.
+
+### 16.3 SAVEPOINT: undo only part
+
+```sql
+BEGIN;
+UPDATE accounts SET balance = balance + 100  WHERE account_id = 3;   -- keep this
+SAVEPOINT before_bonus;
+UPDATE accounts SET balance = balance + 9999 WHERE account_id = 3;   -- oops
+-- John now shows 12599
+ROLLBACK TO before_bonus;   -- undo only the oops
+COMMIT;
+
+SELECT * FROM accounts WHERE account_id = 3;
+```
+
+| account_id | holder | balance | version |
+| ---------- | ------ | ------- | ------- |
+| 3          | John   | 2600    | 1       |
+
+The +100 stayed and the +9999 was undone.
+
+```
+   BEGIN --- +100 --- SAVEPOINT --- +9999 --- ROLLBACK TO --- COMMIT
+                          ^                        |
+                          |________________________|
+                          jump back to here; +100 is kept
+```
+
+### 16.4 ACID: the four promises
+
+| Letter          | Promise                                                                     | In the transfer example                    |
+| --------------- | --------------------------------------------------------------------------- | ------------------------------------------ |
+| **A**tomicity   | all or nothing                                                              | both UPDATEs happen, or neither does       |
+| **C**onsistency | the data moves from one valid state to another; rules always hold           | no balance ever goes below 0               |
+| **I**solation   | transactions running at the same time don't see each other's half-done work | nobody sees Ravi's money "in flight"       |
+| **D**urability  | once committed, it survives a crash or power cut                            | after COMMIT, the transfer is safe on disk |
+
+**Consistency in action.** The CHECK rule refuses an overdraft:
+
+```sql
+UPDATE accounts SET balance = balance - 999999 WHERE account_id = 2;
+```
+
+`Error: CHECK constraint failed: balance >= 0`
+
+The table stays as it was.
+
+**Durability** works because the database writes changes to a **log** on disk (the write-ahead log, or WAL) before COMMIT returns. After a crash, it replays the log.
+
+**Trap: an error inside a transaction doesn't undo the whole transaction by itself (in SQLite and MySQL).** Here Fatima only has 1000, so the first UPDATE fails, but the second still goes through:
+
+```sql
+BEGIN;
+UPDATE accounts SET balance = balance - 5000 WHERE account_id = 2;   -- Error: CHECK constraint failed
+UPDATE accounts SET balance = balance + 5000 WHERE account_id = 3;   -- still runs!
+SELECT * FROM accounts;
+```
+
+| account_id | holder | balance | version |
+| ---------- | ------ | ------- | ------- |
+| 1          | Ravi   | 5000    | 1       |
+| 2          | Fatima | 1000    | 1       |
+| 3          | John   | 7500    | 1       |
+
+John got 5000 from nowhere. Only the failed statement was undone. The **app** must see the error and run `ROLLBACK`, which brings John back to 2500. (PostgreSQL is stricter: after an error it refuses every further statement in that transaction until you ROLLBACK.) This is why frameworks like Spring's `@Transactional` roll back automatically when an exception is thrown.
+
+### 16.5 Isolation: when two transactions overlap
+
+Real systems have many users at once. Isolation decides how much one transaction can see of another's work. There are three classic problems:
+
+| Problem                 | What happens                                                                                            | Simple example                                                   |
+| ----------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| **Dirty read**          | you read another transaction's change **before it commits** (and it may roll back)                      | you see Ravi's balance as 4500, then his transfer is rolled back |
+| **Non-repeatable read** | you read the **same row** twice and get different values, because someone committed a change in between | balance is 5000, then 4500, inside your one transaction          |
+| **Phantom read**        | you run the **same query** twice and get **new rows**, because someone inserted in between              | `COUNT(*)` of accounts is 3, then 4                              |
+
+**Isolation levels**, weakest to strongest:
+
+| Level            | Dirty read | Non-repeatable read | Phantom read | Default in                     |
+| ---------------- | ---------- | ------------------- | ------------ | ------------------------------ |
+| READ UNCOMMITTED | possible   | possible            | possible     | (rarely used)                  |
+| READ COMMITTED   | stopped    | possible            | possible     | PostgreSQL, SQL Server, Oracle |
+| REPEATABLE READ  | stopped    | stopped             | possible\*   | MySQL InnoDB                   |
+| SERIALIZABLE     | stopped    | stopped             | stopped      | (SQLite behaves like this)     |
+
+\*MySQL's REPEATABLE READ also blocks most phantoms in practice.
+
+Stronger means **safer but slower**: more locking or more transactions that have to retry. Most apps use the default and add locking where it matters.
+
+```sql
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;   -- PostgreSQL, MySQL, SQL Server
+```
+
+### 16.6 Two people, one row: locking
+
+Two app servers both try to take 100 from John's account at the same moment. Without care, both read 2500, both write 2400, and one withdrawal is lost. Two ways to stop it:
+
+**Pessimistic locking**: lock the row first, so others have to wait.
+
+```sql
+BEGIN;
+SELECT balance FROM accounts WHERE account_id = 3 FOR UPDATE;   -- others now wait here
+UPDATE accounts SET balance = balance - 100 WHERE account_id = 3;
+COMMIT;                                                          -- lock released
+```
+
+`FOR UPDATE` works in PostgreSQL, MySQL and Oracle. SQLite doesn't have it, because it locks the whole database file during a write. Use this when clashes are common (ticket booking, stock counts).
+
+**Optimistic locking**: don't lock; just check nobody changed the row while you were working. Keep a `version` column and only update if it's still the version you read:
+
+```sql
+-- server A: read version 1, then
+UPDATE accounts SET balance = balance - 100, version = version + 1
+WHERE account_id = 3 AND version = 1;
+SELECT changes() AS rows_changed;
+
+-- server B: also read version 1 earlier, now tries the same
+UPDATE accounts SET balance = balance - 100, version = version + 1
+WHERE account_id = 3 AND version = 1;
+SELECT changes() AS rows_changed;
+
+SELECT * FROM accounts WHERE account_id = 3;
+```
+
+Server A:
+
+| rows_changed |
+| ------------ |
+| 1            |
+
+Server B:
+
+| rows_changed |
+| ------------ |
+| 0            |
+
+Final row:
+
+| account_id | holder | balance | version |
+| ---------- | ------ | ------- | ------- |
+| 3          | John   | 2400    | 2       |
+
+Server B changed **0 rows**, because the version is now 2. So it knows someone got there first: it reloads the row and tries again. Use this when clashes are rare (editing a profile). In Spring/JPA, this is the `@Version` annotation.
+
+**Deadlock:** transaction 1 locks row A and waits for row B; transaction 2 has locked row B and waits for row A. Both wait forever.
+
+```
+   T1: has A, wants B  ---->  waits for T2
+   T2: has B, wants A  ---->  waits for T1      (a circle: deadlock)
+```
+
+Databases notice this and cancel one of the two, which the app retries. To avoid it, always lock rows **in the same order** (for example, lowest account_id first).
+
+### Common mistakes
+
+- Running related changes (debit and credit) as separate statements with no transaction.
+- Assuming an error inside a transaction rolls everything back by itself. In SQLite and MySQL the app must ROLLBACK.
+- Forgetting COMMIT, so the change is lost when the connection closes (and locks are held until then).
+- Keeping a transaction open for a long time (waiting for a user, calling a slow API inside it). Other users are blocked.
+- Using "read the balance, then write a new number" with no locking: two users overwrite each other.
+- Not checking "0 rows changed" after an optimistic-lock UPDATE.
+- Mixing up the read problems: dirty = uncommitted data, non-repeatable = same row changed, phantom = new rows.
