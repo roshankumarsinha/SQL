@@ -17,7 +17,7 @@
 | 13  | [Changing data: INSERT, UPDATE, DELETE](#lesson-13-changing-data-insert-update-delete) | Add, change and remove rows safely, plus upserts and RETURNING                                 |
 | 14  | [Tables, keys and constraints](#lesson-14-tables-keys-and-constraints)                 | Create and change tables, choose types and keys, and let constraints guard your data           |
 | 15  | [Indexes and query performance](#lesson-15-indexes-and-query-performance)              | Why some queries are instant and some crawl, and how to read a query plan                      |
-| 16  | [Transactions and ACID](#lesson-16-transactions-and-acid)                              | Group changes so they all happen or none do, and what isolation levels protect against         |
+| 16  | [Transactions, ACID, locks and MVCC](#lesson-16-transactions-acid-locks-and-mvcc)      | All-or-nothing changes, what COMMIT does, read and write locks, 2PC, 3PC, Saga and MVCC        |
 
 ---
 
@@ -3923,264 +3923,731 @@ For "contains this word" searches on big text, databases offer **full-text searc
 
 ---
 
-## Lesson 16: Transactions and ACID
+## Lesson 16: Transactions, ACID, locks and MVCC
 
-### The idea in simple words
-
-Sending ₹500 from Ravi to Fatima is really **two** changes:
-
-1. Take 500 out of Ravi's account.
-2. Put 500 into Fatima's account.
-
-What if the app crashes, or the power goes, **between** step 1 and step 2? Ravi has lost 500 and Fatima never got it. The money has simply vanished.
-
-A **transaction** wraps several statements into one unit: **all of them happen, or none of them do.**
+This lesson is one story. Each section ends with a problem, and the next section solves it.
 
 ```
-   BEGIN;
-      take 500 from Ravi        \
-      give 500 to Fatima         >  one unit
-   COMMIT;                      /
-
-   crash in the middle?  -> the database undoes the half-done work
-   ROLLBACK;             -> you undo it yourself
+ 16.1 Transaction         group steps into one unit
+   |                      "what exactly does the database promise?"
+   v
+ 16.2 ACID                the four promises
+   |                      "how does it keep all-or-nothing, even in a crash?"
+   v
+ 16.3 COMMIT / ROLLBACK   logs: save the plan before doing the work
+   |                      "what if two transactions run at the same time?"
+   v
+ 16.4 Isolation           what goes wrong when transactions overlap
+   |                      "how do we stop that?"
+   v
+ 16.5 Locks               read lock, write lock, deadlock
+   |                      "what if the data is in several databases?"
+   v
+ 16.6 2PC  ->  16.7 3PC   make many databases commit together
+   |                      "they hold locks and can fail badly. Is there another way?"
+   v
+ 16.8 Saga                commit step by step, undo if a step fails
+   |                      "back to one database: must readers wait for locks?"
+   v
+ 16.9 MVCC                keep old versions, so readers never wait
 ```
 
-| Command                          | Meaning                               |
-| -------------------------------- | ------------------------------------- |
-| `BEGIN` (or `START TRANSACTION`) | start the unit                        |
-| `COMMIT`                         | save everything since BEGIN, for good |
-| `ROLLBACK`                       | throw away everything since BEGIN     |
-| `SAVEPOINT name`                 | put a bookmark in the middle          |
-| `ROLLBACK TO name`               | undo back to the bookmark only        |
+Jump to: [Transaction](#161-what-is-a-transaction) · [ACID](#162-acid-the-four-promises) · [COMMIT and ROLLBACK](#163-what-actually-happens-on-commit-and-rollback) · [Isolation](#164-isolation-what-goes-wrong-when-transactions-overlap) · [Locks](#165-locks-read-lock-and-write-lock) · [2PC](#166-two-phase-commit-2pc) · [3PC](#167-three-phase-commit-3pc) · [Saga](#168-saga-commit-step-by-step-and-undo-if-needed) · [MVCC](#169-mvcc-readers-and-writers-dont-block-each-other) · [Interview answers](#1610-quick-interview-answers)
 
-Without BEGIN, most databases run each statement as its own tiny transaction that commits straight away (**autocommit**).
+**One example is used all the way through.** Ravi sends ₹5,000 to Fatima:
 
-This lesson uses the `accounts` table from the sample data:
+| id  | name   | balance |
+| --- | ------ | ------- |
+| 1   | Ravi   | 10000   |
+| 2   | Fatima | 2000    |
 
-| account_id | holder | balance | version |
-| ---------- | ------ | ------- | ------- |
-| 1          | Ravi   | 5000    | 1       |
-| 2          | Fatima | 1000    | 1       |
-| 3          | John   | 2500    | 1       |
+This is a small `accounts` table made up for this lesson. Every example starts again from these two balances.
 
-It has a rule: `balance INTEGER CHECK (balance >= 0)`, so no account can go below zero.
+### 16.1 What is a transaction?
 
-> As in lesson 13, every example starts again from the original data.
+A **transaction** is a group of steps treated as **one single action**. Either all the steps happen, or none of them do.
 
-### 16.1 A transfer that commits
+Sending money is really two steps:
+
+```
+ Step 1: take 5,000 out of Ravi's account
+ Step 2: put 5,000 into Fatima's account
+```
+
+Now imagine the power goes out between them:
+
+```
+                     Ravi      Fatima     Total
+ Before              10,000    2,000      12,000
+ After step 1         5,000    2,000       7,000
+ *** power cut ***
+ Step 2 never runs                         5,000 has vanished!
+```
+
+A transaction prevents this:
 
 ```sql
-BEGIN;
-UPDATE accounts SET balance = balance - 500 WHERE account_id = 1;
-UPDATE accounts SET balance = balance + 500 WHERE account_id = 2;
-COMMIT;
-
-SELECT * FROM accounts;
+BEGIN;                                                           -- start the unit
+UPDATE accounts SET balance = balance - 5000 WHERE id = 1;       -- Ravi
+UPDATE accounts SET balance = balance + 5000 WHERE id = 2;       -- Fatima
+COMMIT;                                                          -- save both, for good
 ```
 
-| account_id | holder | balance | version |
-| ---------- | ------ | ------- | ------- |
-| 1          | Ravi   | 4500    | 1       |
-| 2          | Fatima | 1500    | 1       |
-| 3          | John   | 2500    | 1       |
+| id  | name   | balance |
+| --- | ------ | ------- |
+| 1   | Ravi   | 5000    |
+| 2   | Fatima | 7000    |
 
-The total is still 9000. Money moved; none appeared or vanished.
+The total is still 12,000. The money moved; none of it vanished.
 
-**Why it matters: the same transfer without a transaction, with a typo.** The second UPDATE points at account 99, which doesn't exist:
+| Command    | Meaning                               |
+| ---------- | ------------------------------------- |
+| `BEGIN`    | start the transaction                 |
+| `COMMIT`   | save everything since BEGIN, for good |
+| `ROLLBACK` | cancel everything since BEGIN         |
+
+If you don't write `BEGIN`, most databases treat **each statement as its own transaction** and save it straight away. This is called **autocommit**. Example is below, internally both updates are separate transactions something like this:
 
 ```sql
-UPDATE accounts SET balance = balance - 500 WHERE account_id = 1;
-UPDATE accounts SET balance = balance + 500 WHERE account_id = 99;   -- changes 0 rows, no error
-SELECT * FROM accounts;
+BEGIN;  -- transaction 1, started
+UPDATE ... Ravi;
+COMMIT;    -- transaction 1, saved
+BEGIN;  -- transaction 2, started
+UPDATE ... Fatima;
+COMMIT;    -- transaction 2, saved
 ```
 
-| account_id | holder | balance | version |
-| ---------- | ------ | ------- | ------- |
-| 1          | Ravi   | 4500    | 1       |
-| 2          | Fatima | 1000    | 1       |
-| 3          | John   | 2500    | 1       |
+**It's not only about SQL.** The same idea is everywhere:
 
-Ravi lost 500 and nobody got it. Inside a transaction, the app would notice "0 rows changed" and ROLLBACK.
+- **Booking a flight:** reserve the seat **and** charge the card.
+- **Ordering on Swiggy:** create the order **and** take the payment.
+- **Withdrawing from an ATM:** give the cash **and** reduce the balance.
 
-### 16.2 ROLLBACK: changed your mind
+> **Next:** we want "all or nothing". But what exactly does the database promise us? Four things, called **ACID**.
 
-```sql
-BEGIN;
-DELETE FROM accounts;
-SELECT COUNT(*) AS during FROM accounts;
-ROLLBACK;
-SELECT COUNT(*) AS after_rollback FROM accounts;
-```
-
-| during |
-| ------ |
-| 0      |
-
-| after_rollback |
-| -------------- |
-| 3              |
-
-Inside the transaction the table looked empty. After ROLLBACK, all 3 accounts are back. This is the safety net lesson 13 mentioned for risky UPDATEs and DELETEs: `BEGIN`, make the change, check it with a SELECT, then `COMMIT` or `ROLLBACK`.
-
-### 16.3 SAVEPOINT: undo only part
-
-```sql
-BEGIN;
-UPDATE accounts SET balance = balance + 100  WHERE account_id = 3;   -- keep this
-SAVEPOINT before_bonus;
-UPDATE accounts SET balance = balance + 9999 WHERE account_id = 3;   -- oops
--- John now shows 12599
-ROLLBACK TO before_bonus;   -- undo only the oops
-COMMIT;
-
-SELECT * FROM accounts WHERE account_id = 3;
-```
-
-| account_id | holder | balance | version |
-| ---------- | ------ | ------- | ------- |
-| 3          | John   | 2600    | 1       |
-
-The +100 stayed and the +9999 was undone.
+### 16.2 ACID: the four promises
 
 ```
-   BEGIN --- +100 --- SAVEPOINT --- +9999 --- ROLLBACK TO --- COMMIT
-                          ^                        |
-                          |________________________|
-                          jump back to here; +100 is kept
+  A  Atomicity     all or nothing
+  C  Consistency   the rules are never broken
+  I  Isolation     transactions don't disturb each other
+  D  Durability    once saved, it stays saved
 ```
 
-### 16.4 ACID: the four promises
+#### A = Atomicity: all or nothing
 
-| Letter          | Promise                                                                     | In the transfer example                    |
-| --------------- | --------------------------------------------------------------------------- | ------------------------------------------ |
-| **A**tomicity   | all or nothing                                                              | both UPDATEs happen, or neither does       |
-| **C**onsistency | the data moves from one valid state to another; rules always hold           | no balance ever goes below 0               |
-| **I**solation   | transactions running at the same time don't see each other's half-done work | nobody sees Ravi's money "in flight"       |
-| **D**urability  | once committed, it survives a crash or power cut                            | after COMMIT, the transfer is safe on disk |
+A transaction never stops halfway. It finishes completely, or it leaves no trace.
 
-**Consistency in action.** The CHECK rule refuses an overdraft:
+**Example:** the ATM takes ₹5,000 from your account, but the cash gets stuck. The balance must go back, as if nothing happened.
 
-```sql
-UPDATE accounts SET balance = balance - 999999 WHERE account_id = 2;
+```
+ BEGIN
+   step 1   done
+   step 2   FAILED
+      |
+      v
+ ROLLBACK  ->  step 1 is undone too
 ```
 
-`Error: CHECK constraint failed: balance >= 0`
+#### C = Consistency: the rules are never broken
 
-The table stays as it was.
+The data is valid before the transaction, and still valid after it.
 
-**Durability** works because the database writes changes to a **log** on disk (the write-ahead log, or WAL) before COMMIT returns. After a crash, it replays the log.
+**Examples of rules:**
 
-**Trap: an error inside a transaction doesn't undo the whole transaction by itself (in SQLite and MySQL).** Here Fatima only has 1000, so the first UPDATE fails, but the second still goes through:
+- A balance can't go below 0 (`CHECK`).
+- Every order belongs to a real customer (`FOREIGN KEY`).
+- No two users share an email (`UNIQUE`).
+- A transfer never changes the total amount of money.
 
-```sql
-BEGIN;
-UPDATE accounts SET balance = balance - 5000 WHERE account_id = 2;   -- Error: CHECK constraint failed
-UPDATE accounts SET balance = balance + 5000 WHERE account_id = 3;   -- still runs!
-SELECT * FROM accounts;
+```
+ Before:  10,000 + 2,000 = 12,000
+ After:    5,000 + 7,000 = 12,000    still valid
 ```
 
-| account_id | holder | balance | version |
-| ---------- | ------ | ------- | ------- |
-| 1          | Ravi   | 5000    | 1       |
-| 2          | Fatima | 1000    | 1       |
-| 3          | John   | 7500    | 1       |
+**Who keeps this promise? Both of you.** The database checks the rules you declared (the first three). It doesn't know the last one, because that is a business rule. If your code adds money to Fatima and forgets to take it from Ravi, the database won't complain.
 
-John got 5000 from nowhere. Only the failed statement was undone. The **app** must see the error and run `ROLLBACK`, which brings John back to 2500. (PostgreSQL is stricter: after an error it refuses every further statement in that transaction until you ROLLBACK.) This is why frameworks like Spring's `@Transactional` roll back automatically when an exception is thrown.
+#### I = Isolation: transactions don't disturb each other
 
-### 16.5 Isolation: when two transactions overlap
+Thousands of people use the database at once, but each transaction should feel as if it is **running alone**.
 
-Real systems have many users at once. Isolation decides how much one transaction can see of another's work. There are three classic problems:
+**Example:** you and a stranger both tap "Book" on the **last seat** at the same moment. Only one of you should get it.
 
-| Problem                 | What happens                                                                                            | Simple example                                                   |
-| ----------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| **Dirty read**          | you read another transaction's change **before it commits** (and it may roll back)                      | you see Ravi's balance as 4500, then his transfer is rolled back |
-| **Non-repeatable read** | you read the **same row** twice and get different values, because someone committed a change in between | balance is 5000, then 4500, inside your one transaction          |
-| **Phantom read**        | you run the **same query** twice and get **new rows**, because someone inserted in between              | `COUNT(*)` of accounts is 3, then 4                              |
+#### D = Durability: once saved, it stays saved
 
-**Isolation levels**, weakest to strongest:
+After the database says "COMMIT successful", the data survives a crash, a power cut or a restart.
+
+**Example:** you see "Payment successful", and one second later the bank's server crashes. When it comes back, your payment must still be there.
+
+#### How each promise is kept
+
+| Promise         | Kept by                                       | Explained in                                                                                                |
+| --------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| **Atomicity**   | keeping the old values, so work can be undone | [16.3](#163-what-actually-happens-on-commit-and-rollback)                                                   |
+| **Consistency** | constraints + correct app code                | above                                                                                                       |
+| **Isolation**   | locks and MVCC                                | [16.5](#165-locks-read-lock-and-write-lock) and [16.9](#169-mvcc-readers-and-writers-dont-block-each-other) |
+| **Durability**  | a log saved to disk before COMMIT returns     | [16.3](#163-what-actually-happens-on-commit-and-rollback)                                                   |
+
+> **Next:** atomicity and durability sound like magic. How can a database undo work, or remember it after a power cut? Let's look inside `COMMIT` and `ROLLBACK`.
+
+### 16.3 What actually happens on COMMIT and ROLLBACK
+
+The secret is a **log**: a file where the database writes down what it is doing.
+
+**Think of a shopkeeper.** During the day, they quickly write every sale in a small notebook. At night, they copy it neatly into the big account book. If the big book is ruined, they rebuild it from the notebook. The notebook is the log; the big book is the real table.
+
+While the transaction runs, the database keeps two things:
+
+```
+ Change: Ravi 10,000 -> 5,000
+
+   OLD value (10,000)   kept, so the change can be UNDONE    -> atomicity
+   NEW value (5,000)    written to the log, so it can be
+                        REDONE after a crash                 -> durability
+```
+
+Then one of two things happens:
+
+```
+                          BEGIN
+                            |
+               the changes are only a "draft"
+               (the changed rows are locked)
+                            |
+            +---------------+---------------+
+            |                               |
+         COMMIT                         ROLLBACK
+            |                               |
+   1. write "committed" in the log    1. go back to the old values
+   2. force the log onto the disk     2. release the locks
+   3. release the locks               3. it's as if nothing happened
+   4. tell the user "OK"
+            |
+   the real table files are
+   updated later, in the background
+```
+
+The log is always written **before** the real table files. That is why it's called the **write-ahead log (WAL)**.
+
+**Why not write to the table files straight away?** They are big, and the changes are scattered all over the disk, which is slow. Adding a line to the end of a log is fast.
+
+#### What if the database crashes?
+
+When it restarts, it reads the log and asks one question about each transaction: **did it commit?**
+
+```
+ Crash BEFORE the commit was saved          Crash AFTER the commit was saved
+ ---------------------------------          --------------------------------
+ log: Ravi -5,000                           log: Ravi -5,000
+      (no "committed")                           Fatima +5,000
+                                                 "committed"
+        |                                           |
+        v                                           v
+ throw the changes away                     apply the changes again (redo)
+ Ravi 10,000, Fatima 2,000                  Ravi 5,000, Fatima 7,000
+        = ATOMICITY                                 = DURABILITY
+```
+
+So one log helps to keep two promises.
+
+**Trap: an error doesn't always cancel the whole transaction.** In MySQL and SQLite, if one statement breaks a constraint, usually only **that statement** is undone, and the next ones still run. Your app must notice the error and run `ROLLBACK`. (PostgreSQL is stricter: after an error it refuses everything until you roll back.)
+
+> **Next:** so far, only one transaction was running. What happens when two run **at the same time** on the same data?
+
+### 16.4 Isolation: what goes wrong when transactions overlap
+
+In all four problems below, T1 and T2 are two transactions running at the same time. Read from top to bottom.
+
+#### Problem 1: Dirty read (reading a draft)
+
+T1 reads a value that was **never saved**.
+
+```
+ T1 (bank report)                  T2 (transfer)
+ ----------------                  -------------
+                                   Ravi = 5,000  (not committed)
+ reads Ravi = 5,000
+                                   ROLLBACK      (Ravi is 10,000 again)
+ report says 5,000   <- WRONG, this was never true
+```
+
+**Like:** reading a message over someone's shoulder that they then delete without sending.
+
+#### Problem 2: Non-repeatable read (same row, new value)
+
+T1 reads the **same row** twice and gets two different answers.
+
+```
+ T1                                T2
+ --                                --
+ reads Ravi = 10,000
+                                   Ravi = 5,000, COMMIT
+ reads Ravi = 5,000   <- changed while T1 was still working
+```
+
+**Like:** checking a price, adding the item to your cart, and finding a different price at checkout.
+
+#### Problem 3: Phantom read (new rows appear)
+
+T1 runs the **same query** twice and gets **extra or missing rows**.
+
+```
+ T1                                T2
+ --                                --
+ COUNT(*) of accounts = 2
+                                   INSERT a new account, COMMIT
+ COUNT(*) of accounts = 3   <- a "phantom" row appeared
+```
+
+**Like:** counting the guests in a room, and someone walks in before you count again.
+
+#### Problem 4: Lost update (one change disappears)
+
+Both read the old value, and the second write **wipes out** the first.
+
+```
+ T1 (deposit 1,000)                T2 (deposit 500)
+ ------------------                ----------------
+ reads 10,000
+                                   reads 10,000
+ writes 11,000, COMMIT
+                                   writes 10,500, COMMIT   <- T1's 1,000 is gone!
+
+ Correct answer: 11,500
+```
+
+**Like:** two people editing their own copy of a file, and the last one to upload replaces the other's work.
+
+#### Isolation levels: how much safety do you want?
+
+You choose how many of these problems the database must stop:
 
 | Level            | Dirty read | Non-repeatable read | Phantom read | Default in                     |
 | ---------------- | ---------- | ------------------- | ------------ | ------------------------------ |
 | READ UNCOMMITTED | possible   | possible            | possible     | (rarely used)                  |
-| READ COMMITTED   | stopped    | possible            | possible     | PostgreSQL, SQL Server, Oracle |
-| REPEATABLE READ  | stopped    | stopped             | possible\*   | MySQL InnoDB                   |
-| SERIALIZABLE     | stopped    | stopped             | stopped      | (SQLite behaves like this)     |
+| READ COMMITTED   | stopped    | possible            | possible     | PostgreSQL, Oracle, SQL Server |
+| REPEATABLE READ  | stopped    | stopped             | possible\*   | MySQL (InnoDB)                 |
+| SERIALIZABLE     | stopped    | stopped             | stopped      | SQLite works this way          |
 
-\*MySQL's REPEATABLE READ also blocks most phantoms in practice.
+\*PostgreSQL stops phantoms at this level too, and MySQL stops most of them.
 
-Stronger means **safer but slower**: more locking or more transactions that have to retry. Most apps use the default and add locking where it matters.
+```
+ READ UNCOMMITTED ---> READ COMMITTED ---> REPEATABLE READ ---> SERIALIZABLE
+ least safe                                                     safest
+ fastest                                                        slowest
+```
+
+**SERIALIZABLE** means the result is the same as if the transactions had run **one after another**.
+
+**Lost updates are not in the table on purpose.** At the default level, they can still happen when your app reads a value, calculates, and writes it back. You stop them yourself with a lock (next section) or a version check ([16.9](#169-mvcc-readers-and-writers-dont-block-each-other)).
+
+> **Next:** we know what can go wrong. The oldest way to stop it is simple: make the other person **wait**. That is a lock.
+
+### 16.5 Locks: read lock and write lock
+
+A **lock** is a "do not disturb" sign that a transaction puts on a row (or a whole table) while using it. There are two kinds:
+
+| Lock           | Also called        | Meaning                                                       |
+| -------------- | ------------------ | ------------------------------------------------------------- |
+| **Read lock**  | shared lock (S)    | "I'm reading this. You can read it too, but don't change it." |
+| **Write lock** | exclusive lock (X) | "I'm changing this. Everyone else must wait."                 |
+
+#### The notice board example
+
+**Read lock:** many students can read a notice together. Nobody may change it while they read.
+
+```
+   Student A --+
+   Student B --+-->  [ NOTICE: Exam on Monday ]     all read together: OK
+   Student C --+
+   Teacher  ------>  wants to change it             WAITS
+```
+
+**Write lock:** while the teacher is rewriting the notice, nobody else can use it.
+
+```
+   Teacher  ------>  [ NOTICE: Exam on Tue... ]     changing it
+   Student A ----->                                 WAITS
+   Teacher 2 ----->                                 WAITS
+```
+
+#### The one table to remember
+
+| I want a...    | Someone has a READ lock | Someone has a WRITE lock |
+| -------------- | ----------------------- | ------------------------ |
+| **READ lock**  | go ahead                | wait                     |
+| **WRITE lock** | wait                    | wait                     |
+
+**Read + read is fine. Anything with a write must wait.**
+
+#### How to take a lock in SQL
 
 ```sql
-SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;   -- PostgreSQL, MySQL, SQL Server
+SELECT balance FROM accounts WHERE id = 1 FOR SHARE;     -- read lock
+SELECT balance FROM accounts WHERE id = 1 FOR UPDATE;    -- write lock, taken while reading
+UPDATE accounts SET balance = 5000 WHERE id = 1;         -- takes a write lock by itself
 ```
 
-### 16.6 Two people, one row: locking
+(`FOR SHARE` and `FOR UPDATE` work in PostgreSQL and MySQL 8. SQLite doesn't have them: it lets only one transaction write at a time.)
 
-Two app servers both try to take 100 from John's account at the same moment. Without care, both read 2500, both write 2400, and one withdrawal is lost. Two ways to stop it:
+#### A write lock fixes the lost update
 
-**Pessimistic locking**: lock the row first, so others have to wait.
+This is Problem 4 again, now with `FOR UPDATE`:
+
+```
+ T1 (deposit 1,000)                T2 (deposit 500)
+ ------------------                ----------------
+ SELECT ... FOR UPDATE
+   gets the write lock
+   reads 10,000
+                                   SELECT ... FOR UPDATE
+                                     WAITS
+ writes 11,000                       ...
+ COMMIT (lock released)              ...
+                                     gets the write lock
+                                     reads 11,000   <- the new value
+                                   writes 11,500, COMMIT   CORRECT
+```
+
+#### When is a lock released?
+
+A write lock is kept until **COMMIT or ROLLBACK**, not just until the UPDATE finishes. Otherwise, someone could build on a change that is later cancelled.
+
+This is why the steps in [16.3](#163-what-actually-happens-on-commit-and-rollback) include "release the locks", and why transactions should be **short**: the longer yours runs, the longer others wait.
+
+> **Next:** logs and locks work well inside **one** database. But what if Ravi's account is in one database and Fatima's is in another?
+
+### 16.6 Two-phase commit (2PC)
+
+#### The problem
+
+Ravi uses Bank A and Fatima uses Bank B. These are two separate databases, each with its own `COMMIT`:
+
+```
+   Bank A database                  Bank B database
+   Ravi -5,000                      Fatima +5,000
+   COMMIT   done                    CRASH before COMMIT
+
+   Ravi has paid, and Fatima got nothing. Atomicity is broken.
+```
+
+Microservices have the same problem: Orders, Payments and Inventory often have their own databases.
+
+#### The idea: ask first, then decide
+
+One program becomes the **coordinator**. The databases are the **participants**. It works like a wedding:
+
+```
+ Priest: "Do you?"        Bride: "I do"     Groom: "I do"       <- phase 1: ask
+ Priest: "You are now married."                                 <- phase 2: decide
+
+ If either one says no, there is no wedding.
+```
+
+#### The two phases
+
+```
+ Coordinator                     Bank A                  Bank B
+      |                             |                       |
+      |        PHASE 1: PREPARE ("can you commit?")         |
+      |---------------------------->|                       |
+      |---------------------------------------------------->|
+      |                             |  do the work,         |
+      |                             |  save it in the log,  |
+      |                             |  KEEP the locks       |
+      |<----------- YES ------------|                       |
+      |<----------------------- YES ------------------------|
+      |                             |                       |
+  all said YES:                     |                       |
+  write "COMMIT"                    |                       |
+  in its own log                    |                       |
+      |                             |                       |
+      |        PHASE 2: COMMIT                              |
+      |---------------------------->|  commit, unlock       |
+      |---------------------------------------------------->|  commit, unlock
+      |<----------- done -----------|                       |
+      |<----------------------- done -----------------------|
+```
+
+If **anyone says NO** or doesn't answer, phase 2 becomes ABORT, and everyone rolls back.
+
+**A YES is a promise.** After saying YES, a participant can't change its mind. It saved its work in the log (the same trick as [16.3](#163-what-actually-happens-on-commit-and-rollback)), so it can keep the promise even if it crashes and restarts.
+
+#### What can go wrong?
+
+| What happens                                         | Result                                                      |
+| ---------------------------------------------------- | ----------------------------------------------------------- |
+| A participant says NO, or crashes before voting      | Everyone aborts. Safe.                                      |
+| A participant crashes **after** voting YES           | It restarts, reads its log and asks for the decision. Safe. |
+| The **coordinator** crashes after everyone voted YES | **Everyone is stuck.** See below.                           |
+
+```
+ Coordinator:   CRASHED (nobody heard the decision)
+
+ Bank A:  voted YES ... waiting ... locks still held
+ Bank B:  voted YES ... waiting ... locks still held
+```
+
+- They can't commit: maybe someone else voted NO.
+- They can't abort: maybe the decision was COMMIT, and another bank already did it.
+
+So they wait, **holding their locks** ([16.5](#165-locks-read-lock-and-write-lock)), and everyone who needs those rows waits too. This is the famous weakness: **2PC can block**.
+
+> **Next:** can we change 2PC so that nobody gets stuck when the coordinator dies? That is what 3PC tries to do.
+
+### 16.7 Three-phase commit (3PC)
+
+#### The idea: tell everyone the result of the vote first
+
+In 2PC, a stuck bank doesn't know how the others voted. 3PC adds a step in the middle that tells them:
+
+```
+ PHASE 1: CAN COMMIT?    "Can you commit?"                        YES / NO
+ PHASE 2: PRE-COMMIT     "Everyone said YES. Get ready."          OK        <- new
+ PHASE 3: DO COMMIT      "Commit now."                            done
+```
+
+```
+ Coordinator                     Bank A                  Bank B
+      |------- can commit? -------->|                       |
+      |------- can commit? -------------------------------->|
+      |<----------- YES ------------|                       |
+      |<----------------------- YES ------------------------|
+      |------- pre-commit --------->|                       |
+      |------- pre-commit --------------------------------->|
+      |<----------- OK -------------|                       |
+      |<----------------------- OK -------------------------|
+      |------- do commit ---------->|                       |
+      |------- do commit ---------------------------------->|
+```
+
+#### Why this helps
+
+If the coordinator goes silent, each bank waits for a fixed time (a **timeout**) and then decides by itself:
+
+```
+ Did I receive PRE-COMMIT?
+
+   NO   ->  maybe someone voted NO       ->  ABORT
+   YES  ->  I know everyone voted YES    ->  COMMIT
+```
+
+Nobody waits forever.
+
+**Like:** a group planning a trip. In 2PC, everyone tells the organiser "I'm in", then the organiser's phone dies and nobody knows whether the trip is on. In 3PC, the organiser first messages "everyone is in, get ready", so people can go even if the phone dies later.
+
+#### Why almost nobody uses it
+
+A computer can't tell "the coordinator is dead" from "the network is broken". If the network splits at the wrong moment:
+
+```
+   Bank A                    X  network cut  X                  Bank B
+   got PRE-COMMIT                                      did not get PRE-COMMIT
+   timeout -> COMMIT                                   timeout -> ABORT
+
+   Ravi paid, Fatima got nothing. The data is WRONG.
+```
+
+2PC would have made them wait, which is annoying but correct. 3PC can give a wrong answer, and it needs an extra round of messages.
+
+> **Next:** 2PC can get stuck, and 3PC can give a wrong answer. Both also hold locks while the databases talk to each other. Most microservices avoid all this with a different idea: the **Saga**.
+
+### 16.8 Saga: commit step by step, and undo if needed
+
+#### The idea
+
+A **Saga** splits one big transaction into a chain of **small, normal transactions**, one per service. Each one commits **straight away**. If a later step fails, you run an **undo step** for each step that was already done.
+
+**Like booking a trip.** You book the flight, then the hotel. If the hotel is full, you **cancel the flight** and get a refund. You don't ask the airline to hold everything while you search for a hotel.
+
+The undo step is called a **compensating transaction**:
+
+| Step                        | Undo step        |
+| --------------------------- | ---------------- |
+| Orders: create the order    | cancel the order |
+| Payments: charge ₹5,000     | refund ₹5,000    |
+| Inventory: reserve the item | release the item |
+
+#### When everything works
+
+```
+ Orders                  Payments               Inventory
+ create order (PENDING)
+ COMMIT  --------------> charge 5,000
+                         COMMIT  -------------> reserve the item
+                                                COMMIT
+ order = CONFIRMED <----------------------------+
+```
+
+#### When a step fails
+
+```
+ 1. Orders:     create the order     COMMIT
+ 2. Payments:   charge 5,000         COMMIT
+ 3. Inventory:  reserve the item     FAILED (out of stock)
+        |
+        v   undo the finished steps, last one first
+ 2. Payments:   refund 5,000         COMMIT
+ 1. Orders:     order = CANCELLED    COMMIT
+```
+
+**An undo step is not a `ROLLBACK`.** The payment was already committed, so it can't be rolled back ([16.3](#163-what-actually-happens-on-commit-and-rollback)). The refund is a **new** transaction. Ravi's bank statement shows both the charge and the refund.
+
+#### Who tells each service what to do?
+
+| Way               | How it works                                                            | Good for                 |
+| ----------------- | ----------------------------------------------------------------------- | ------------------------ |
+| **Choreography**  | No boss. Each service sends an event, and the next one reacts to it     | short chains (2-3 steps) |
+| **Orchestration** | One **orchestrator** tells each service what to do, and starts the undo | longer chains            |
+
+```
+ Choreography (like dancers who know their steps):
+
+   Orders --"order created"--> Payments --"payment done"--> Inventory
+
+
+ Orchestration (like an orchestra with a conductor):
+
+                 Orchestrator
+                /     |      \
+          Orders  Payments  Inventory
+```
+
+#### What you must be careful about
+
+1. **Others can see the half-finished state.** Each step commits at once, so there is no isolation between the steps. Use a status such as `PENDING`, so everyone knows the order isn't final yet.
+2. **The same message can arrive twice.** Each step must be safe to repeat, which is called **idempotent**. For example, give every payment a unique id, and ignore an id you have already charged.
+3. **An undo step can fail too.** Keep retrying it until it works.
+4. **Some things can't be undone**, like an email or a delivered parcel. Do those steps **last**.
+
+#### 2PC vs Saga
+
+|                      | 2PC                                    | Saga                                             |
+| -------------------- | -------------------------------------- | ------------------------------------------------ |
+| When does it commit? | all together, at the end               | each step by itself, straight away               |
+| Locks                | held until everyone has decided        | held only during each small step                 |
+| If something fails   | everyone rolls back                    | undo steps run                                   |
+| Is the data correct? | always                                 | after a short while (**eventual consistency**)   |
+| Can it get stuck?    | yes, if the coordinator crashes        | no locks are stuck, but the Saga must be resumed |
+| Extra work for you   | little                                 | you write an undo for every step                 |
+| Use it for           | a few databases that must always agree | microservices, long processes                    |
+
+> **Next:** let's go back to a single database. Locks ([16.5](#165-locks-read-lock-and-write-lock)) keep data safe, but they make people **wait**. Most transactions only want to **read**. Must they wait too?
+
+### 16.9 MVCC: readers and writers don't block each other
+
+#### The problem with locks
+
+Suppose a bank report reads every account, and takes 10 minutes:
+
+```
+ With only read and write locks:
+
+   Report reads all accounts (read locks)   ->  every transfer WAITS 10 minutes
+   A transfer changes Ravi (write lock)     ->  the report WAITS for it
+```
+
+#### The idea: keep the old version
+
+**MVCC** means **Multi-Version Concurrency Control**. When a row changes, the database **keeps the old version** for a while. Readers use the old version while the writer makes the new one.
+
+**Think of a newspaper.** You are reading today's edition while the editors write tomorrow's. You don't wait for them, they don't wait for you, and you never see a half-written page.
+
+```
+ UPDATE Ravi from 10,000 to 5,000:
+
+   version 1:  Ravi 10,000   committed        <- readers use this one
+   version 2:  Ravi  5,000   not committed    <- only the writer sees this one
+```
+
+#### Snapshots: which version do I see?
+
+Each reader gets a **snapshot**, like a photo of the data. The rule is:
+
+> You see the newest version that was **already committed when your photo was taken** (plus your own changes).
+
+```
+ T1 (bank report)                  T2 (transfer)
+ ----------------                  -------------
+ BEGIN
+ reads Ravi = 10,000
+                                   BEGIN
+                                   UPDATE Ravi to 5,000
+ reads Ravi = 10,000
+   no waiting
+   no dirty read
+                                   COMMIT
+ reads Ravi = ???
+```
+
+The last answer depends on the isolation level from [16.4](#164-isolation-what-goes-wrong-when-transactions-overlap):
+
+| Level           | When is the photo taken?      | T1's last read                      |
+| --------------- | ----------------------------- | ----------------------------------- |
+| READ COMMITTED  | again for **every statement** | **5,000** (a non-repeatable read)   |
+| REPEATABLE READ | **once** for the transaction  | **10,000** (same photo all the way) |
+
+This is how PostgreSQL, Oracle and MySQL (InnoDB) work by default. So in these databases, a **plain `SELECT` doesn't wait** for a write lock. Read locks are only used when you ask for them, with `FOR SHARE`.
+
+#### Writers still lock
+
+MVCC helps **readers**. Two people **changing the same row** still need a write lock:
+
+|            | Another reader | Another writer (same row) |
+| ---------- | -------------- | ------------------------- |
+| **Reader** | no waiting     | no waiting                |
+| **Writer** | no waiting     | **waits**                 |
+
+#### What does it cost?
+
+- Old versions take up space, so a cleaner removes them later (**VACUUM** in PostgreSQL, **purge** in MySQL).
+- A transaction left open for hours stops the cleaning, because it may still need those old versions.
+
+#### Is MVCC the same as optimistic locking?
+
+**No.** This is a favourite interview question.
+
+**Optimistic locking** is something **you** write in your app. You don't lock the row; you check that nobody changed it before you save. It needs a `version` column:
 
 ```sql
-BEGIN;
-SELECT balance FROM accounts WHERE account_id = 3 FOR UPDATE;   -- others now wait here
-UPDATE accounts SET balance = balance - 100 WHERE account_id = 3;
-COMMIT;                                                          -- lock released
+-- you read the product earlier, when its version was 7
+UPDATE products SET price = 950, version = version + 1
+WHERE product_id = 1 AND version = 7;
+
+-- 1 row changed  -> saved
+-- 0 rows changed -> someone else saved first: reload and try again
 ```
 
-`FOR UPDATE` works in PostgreSQL, MySQL and Oracle. SQLite doesn't have it, because it locks the whole database file during a write. Use this when clashes are common (ticket booking, stock counts).
+(The opposite, locking first with `FOR UPDATE` as in [16.5](#165-locks-read-lock-and-write-lock), is called **pessimistic locking**.)
 
-**Optimistic locking**: don't lock; just check nobody changed the row while you were working. Keep a `version` column and only update if it's still the version you read:
+|                        | MVCC                                    | Optimistic locking                        |
+| ---------------------- | --------------------------------------- | ----------------------------------------- |
+| Where is it?           | inside the database                     | in your app                               |
+| Who does it?           | the database, automatically             | you, with a `version` column              |
+| What does it solve?    | readers and writers blocking each other | lost updates                              |
+| What is a "version"?   | a full old **copy** of the row          | just a **number** in the row              |
+| Two writers, same row? | the second one waits                    | the second one changes 0 rows and retries |
 
-```sql
--- server A: read version 1, then
-UPDATE accounts SET balance = balance - 100, version = version + 1
-WHERE account_id = 3 AND version = 1;
-SELECT changes() AS rows_changed;
-
--- server B: also read version 1 earlier, now tries the same
-UPDATE accounts SET balance = balance - 100, version = version + 1
-WHERE account_id = 3 AND version = 1;
-SELECT changes() AS rows_changed;
-
-SELECT * FROM accounts WHERE account_id = 3;
-```
-
-Server A:
-
-| rows_changed |
-| ------------ |
-| 1            |
-
-Server B:
-
-| rows_changed |
-| ------------ |
-| 0            |
-
-Final row:
-
-| account_id | holder | balance | version |
-| ---------- | ------ | ------- | ------- |
-| 3          | John   | 2400    | 2       |
-
-Server B changed **0 rows**, because the version is now 2. So it knows someone got there first: it reloads the row and tries again. Use this when clashes are rare (editing a profile). In Spring/JPA, this is the `@Version` annotation.
-
-**Deadlock:** transaction 1 locks row A and waits for row B; transaction 2 has locked row B and waits for row A. Both wait forever.
+**Why do you need both?** On a website, opening a page and saving it are **two separate transactions**:
 
 ```
-   T1: has A, wants B  ---->  waits for T2
-   T2: has B, wants A  ---->  waits for T1      (a circle: deadlock)
+ Ravi opens the edit page        version 7     (transaction 1 ends)
+ Fatima opens the edit page      version 7
+ Fatima saves price 900          version is now 8
+ Ravi saves price 950            WHERE version = 7  ->  0 rows
+                                 "Someone changed this. Please reload."
 ```
 
-Databases notice this and cancel one of the two, which the app retries. To avoid it, always lock rows **in the same order** (for example, lowest account_id first).
+A snapshot only lasts for one transaction, so MVCC can't notice this. The version check does.
 
 ### Common mistakes
 
-- Running related changes (debit and credit) as separate statements with no transaction.
-- Assuming an error inside a transaction rolls everything back by itself. In SQLite and MySQL the app must ROLLBACK.
-- Forgetting COMMIT, so the change is lost when the connection closes (and locks are held until then).
-- Keeping a transaction open for a long time (waiting for a user, calling a slow API inside it). Other users are blocked.
-- Using "read the balance, then write a new number" with no locking: two users overwrite each other.
-- Not checking "0 rows changed" after an optimistic-lock UPDATE.
-- Mixing up the read problems: dirty = uncommitted data, non-repeatable = same row changed, phantom = new rows.
+- Running related steps (take money, give money) without a transaction.
+- Thinking any error cancels the whole transaction. In MySQL and SQLite, your app must run `ROLLBACK`.
+- Keeping a transaction open while waiting for a user or a slow API. Locks are held the whole time.
+- Reading a value, calculating in the app and writing it back with no lock or version check. That is the lost update.
+- Mixing up the read problems: dirty = not committed, non-repeatable = same row changed, phantom = rows appeared or disappeared.
+- Mixing up **2PL** (locks) and **2PC** (many databases).
+- Saying "MVCC has no locks". Two writers on the same row still wait.
+- Thinking 3PC is simply better than 2PC. It doesn't get stuck, but it can give a wrong result.
+- Calling a Saga's undo step a `ROLLBACK`. The earlier step was already committed, so the undo is a new transaction.
