@@ -2942,11 +2942,88 @@ WHERE salary = (SELECT salary FROM employees WHERE dept_id = 1);
 
 Fix: use `IN` if you meant "any of them", or make the inner query return one value with `MAX`, `MIN`, `AVG` or a tighter WHERE.
 
+### 12.7 Correlated subqueries: the inner query looks at the outer row
+
+#### The idea
+
+A **normal** subquery runs **once**. It doesn't need anything from the outer query.
+
+A **correlated** subquery uses a value from the outer query's **current row**. So, in idea, it runs **again for every row**.
+
+Think of a teacher checking marks:
+
+- "Who scored above the **class** average?" Work out one average, then compare everyone with it. (normal)
+- "Who scored above **their own section's** average?" For each student, look up the average of **that student's** section. (correlated)
+
+#### Example: who earns more than their own department's average?
+
+```sql
+SELECT e.name, e.dept_id, e.salary
+FROM employees e
+WHERE e.salary > (SELECT AVG(x.salary)
+                  FROM employees x
+                  WHERE x.dept_id = e.dept_id);   -- e.dept_id comes from the outer row
+```
+
+| name        | dept_id | salary |
+| ----------- | ------- | ------ |
+| Asha Rao    | 1       | 250000 |
+| Vikram Shah | 1       | 180000 |
+| Priya Nair  | 2       | 150000 |
+| Kiran Das   | 3       | 110000 |
+
+The same table is used twice, so it needs two names. Read them like this:
+
+- `e` = the employee I'm checking **now**
+- `x` = **everyone** in that employee's department
+
+#### How it runs, row by row
+
+| Outer row (`e`)          | Inner query finds          | Is the salary higher? | Result   |
+| ------------------------ | -------------------------- | --------------------- | -------- |
+| Asha, dept 1, 250000     | average of dept 1 = 161000 | yes                   | **keep** |
+| Neha, dept 1, 120000     | average of dept 1 = 161000 | no                    | drop     |
+| Priya, dept 2, 150000    | average of dept 2 = 111667 | yes                   | **keep** |
+| Meera, dept 3, 70000     | average of dept 3 = 90000  | no                    | drop     |
+| Ananya, dept NULL, 60000 | NULL (nothing matches)     | unknown               | drop     |
+
+```
+   take one outer row  --->  give its dept_id to the inner query
+          ^                              |
+          |                              v
+      next row  <--- keep or drop <--- inner query returns that
+                                       department's average
+```
+
+#### When to use it
+
+**1. Compare a row with its own group.** That was the example above. Another one is the top earner of each department:
+
+```sql
+SELECT e.dept_id, e.name, e.salary
+FROM employees e
+WHERE e.salary = (SELECT MAX(x.salary)
+                  FROM employees x
+                  WHERE x.dept_id = e.dept_id);
+```
+
+| dept_id | name        | salary |
+| ------- | ----------- | ------ |
+| 1       | Asha Rao    | 250000 |
+| 2       | Priya Nair  | 150000 |
+| 3       | Kiran Das   | 110000 |
+| 4       | Rohan Joshi | 85000  |
+
+**2. Check whether a match exists.** The `EXISTS` and `NOT EXISTS` queries in 12.4 are correlated: `o.customer_id = c.customer_id` uses the outer customer.
+
+**3. Add one value to each row.** The order count in 12.5 is correlated too: it counts the orders of **that** customer.
+
 ### 12.8 Which tool when?
 
 | You want                                                 | Good choice                                                     |
 | -------------------------------------------------------- | --------------------------------------------------------------- |
 | Compare each row with one overall number (average, max)  | Scalar subquery in WHERE                                        |
+| Compare each row with **its own group**                  | Correlated subquery (12.7), or a JOIN to a derived table        |
 | "Is my value in that other table's list?"                | `IN (subquery)` or `EXISTS`                                     |
 | "Is it **not** in that list?"                            | `NOT EXISTS` (safe with NULLs)                                  |
 | Filter or join on a summary (totals, averages per group) | Derived table in FROM                                           |
@@ -2960,6 +3037,7 @@ Fix: use `IN` if you meant "any of them", or make the inner query return one val
 - Using `=` when the subquery can return many rows. Use `IN`, or make it return one value.
 - Using `NOT IN` when the subquery's column can be NULL. Use `NOT EXISTS`.
 - Forgetting the alias on a derived table (`FROM (...) AS t`). Some databases refuse to run.
+- Leaving out the link in a correlated subquery (`x.dept_id = e.dept_id`). No error, but it answers a different question.
 - Expecting a SUM or MAX subquery to return 0 when there are no rows. It returns NULL.
 - Trying to show columns from the inner query in the outer SELECT. With `IN` or `EXISTS` you can't; use a JOIN or a derived table.
 
