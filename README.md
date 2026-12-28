@@ -914,13 +914,15 @@ FROM orders;
 | 104      | 2024-02-25 | 2024-02 | 2024-03-03 | 97       |
 | ...      | ...        | ...     | ...        | ...      |
 
-### 5.4 Handling missing values: COALESCE and NULLIF
+### 5.4 Handling missing values: COALESCE
 
 **COALESCE(a, b, c, ...)** returns the **first value that is not NULL**. Use it to fill gaps.
 
 ```sql
 SELECT name, email, COALESCE(email, 'no email') AS contact FROM employees;
 ```
+
+Here, if `email` is NULL, it shows "no email" instead, since `COALESCE(email, 'no email')` returns the first non-NULL value and 'no email' is used as a fallback as first non-NULL value.
 
 | name        | email        | contact      |
 | ----------- | ------------ | ------------ |
@@ -931,20 +933,6 @@ SELECT name, email, COALESCE(email, 'no email') AS contact FROM employees;
 | ...         | ...          | ...          |
 
 `IFNULL(email, 'no email')` does the same in SQLite and MySQL (only two arguments).
-
-**NULLIF(a, b)** returns **NULL when a = b**, otherwise returns a. Its main use is to **avoid dividing by zero**:
-
-```sql
-SELECT 10 / NULLIF(0, 0) AS safe_div, NULLIF(5, 3) AS not_equal;
-```
-
-| safe_div | not_equal |
-| -------- | --------- |
-| NULL     | 5         |
-
-`x / NULLIF(y, 0)`: if y is 0, it becomes `x / NULL` = NULL instead of an error.
-
-**Trap:** joining text with NULL gives NULL. `'x' || NULL` is NULL. So `first_name || ' ' || last_name` becomes NULL if either part is missing. Wrap with `COALESCE`.
 
 ### 5.5 CASE: if-then-else inside SQL
 
@@ -2087,7 +2075,6 @@ This lesson has three tools:
 
 1. **Self join:** join a table **to itself**, to compare rows of the same table (an employee with their manager).
 2. **Anti join / semi join:** find rows that **have no match** (customers with no orders), or rows that **have at least one match**.
-3. **Range join (non-equi join):** match rows when a value falls **inside a range**, not only when two values are equal.
 
 ### 10.1 Self join
 
@@ -2311,48 +2298,6 @@ WHERE EXISTS (
 
 Why not just JOIN? A JOIN would give Ravi **4 rows** (one per order, Lesson 9 trap 3). EXISTS only asks "is there at least one?", so **each customer appears once**. No duplicates, no need for DISTINCT.
 
-### 10.7 Range join (non-equi join)
-
-`ON` doesn't have to use `=`. You can match rows when a value falls in a range. This is used for **tax slabs, salary bands, price tiers, discount levels and time windows**.
-
-```sql
-WITH bands(label, low, high) AS (
-  VALUES ('L1', 0, 99999), ('L2', 100000, 159999), ('L3', 160000, 999999)
-)
-SELECT e.name, e.salary, b.label
-FROM employees e
-JOIN bands b ON e.salary BETWEEN b.low AND b.high;
-```
-
-| name         | salary | label |
-| ------------ | ------ | ----- |
-| Arjun Mehta  | 90000  | L1    |
-| Sara Khan    | 95000  | L1    |
-| Meera Iyer   | 70000  | L1    |
-| Rohan Joshi  | 85000  | L1    |
-| Ananya Bose  | 60000  | L1    |
-| Neha Gupta   | 120000 | L2    |
-| Rahul Verma  | 120000 | L2    |
-| Priya Nair   | 150000 | L2    |
-| Kiran Das    | 110000 | L2    |
-| Dev Malhotra | 135000 | L2    |
-| Asha Rao     | 250000 | L3    |
-| Vikram Shah  | 180000 | L3    |
-
-`WITH bands(...) AS (VALUES ...)` builds a tiny 3-row table on the fly (this is called a CTE: a temporary, named result used only by this query). In real life, `bands` would be a proper table that HR can edit.
-
-```
- bands:   L1  0 ....... 99999
-          L2  100000 ... 159999
-          L3  160000 ... 999999
-
- Priya, 150000  ->  falls between 100000 and 159999  ->  L2
-```
-
-**Real world example:** India's income tax slabs. A `tax_slabs` table with `low`, `high` and `rate`, and `JOIN tax_slabs t ON income BETWEEN t.low AND t.high`. When the slabs change in the budget, you update the table, not the query. (A CASE expression from Lesson 5 can do the same job, but the rules are then stuck inside the query.)
-
-Watch out: the ranges must **not overlap** and **not have gaps**. If 100000 were in both L1 and L2, that employee would appear twice; if a salary fell in a gap, an INNER JOIN would drop the person.
-
 ### Common mistakes
 
 - Forgetting the two aliases in a self join (`FROM employees JOIN employees` is ambiguous).
@@ -2361,7 +2306,6 @@ Watch out: the ranges must **not overlap** and **not have gaps**. If 100000 were
 - Forgetting `a.id < b.id` and getting self-pairs and every pair twice.
 - Using `NOT IN` with a subquery that can return NULL.
 - Using JOIN where you only need EXISTS, then fighting duplicates.
-- Overlapping or gapped ranges in a range join.
 
 ---
 
@@ -2950,27 +2894,30 @@ A **normal** subquery runs **once**. It doesn't need anything from the outer que
 
 A **correlated** subquery uses a value from the outer query's **current row**. So, in idea, it runs **again for every row**.
 
-Think of a teacher checking marks:
+Think of a manager checking salaries:
 
-- "Who scored above the **class** average?" Work out one average, then compare everyone with it. (normal)
-- "Who scored above **their own section's** average?" For each student, look up the average of **that student's** section. (correlated)
+- "Who earns more than the **company** average?" Work out one average, then compare everyone with it. (normal)
+- "Who earns more than **their own department's** average?" For each employee, look up the average of **that employee's** department. (correlated)
 
 #### Example: who earns more than their own department's average?
 
+Say this is our `employees` table:
+
+| name  | dept  | salary |
+| ----- | ----- | ------ |
+| Alice | Sales | 60000  |
+| Bob   | Sales | 40000  |
+| Carol | Sales | 50000  |
+| Dave  | IT    | 90000  |
+| Eve   | IT    | 70000  |
+
 ```sql
-SELECT e.name, e.dept_id, e.salary
+SELECT e.name, e.dept, e.salary
 FROM employees e
 WHERE e.salary > (SELECT AVG(x.salary)
                   FROM employees x
-                  WHERE x.dept_id = e.dept_id);   -- e.dept_id comes from the outer row
+                  WHERE x.dept = e.dept);   -- e.dept comes from the outer row
 ```
-
-| name        | dept_id | salary |
-| ----------- | ------- | ------ |
-| Asha Rao    | 1       | 250000 |
-| Vikram Shah | 1       | 180000 |
-| Priya Nair  | 2       | 150000 |
-| Kiran Das   | 3       | 110000 |
 
 The same table is used twice, so it needs two names. Read them like this:
 
@@ -2979,16 +2926,23 @@ The same table is used twice, so it needs two names. Read them like this:
 
 #### How it runs, row by row
 
-| Outer row (`e`)          | Inner query finds          | Is the salary higher? | Result   |
-| ------------------------ | -------------------------- | --------------------- | -------- |
-| Asha, dept 1, 250000     | average of dept 1 = 161000 | yes                   | **keep** |
-| Neha, dept 1, 120000     | average of dept 1 = 161000 | no                    | drop     |
-| Priya, dept 2, 150000    | average of dept 2 = 111667 | yes                   | **keep** |
-| Meera, dept 3, 70000     | average of dept 3 = 90000  | no                    | drop     |
-| Ananya, dept NULL, 60000 | NULL (nothing matches)     | unknown               | drop     |
+| Outer row (`e`)        | Inner query finds                             | Is the salary higher? | Result   |
+| ---------------------- | --------------------------------------------- | --------------------- | -------- |
+| Alice, Sales, 60000    | average of Sales = (60000+40000+50000)/3=50000 | yes                   | **keep** |
+| Bob, Sales, 40000      | average of Sales = 50000                       | no                    | drop     |
+| Carol, Sales, 50000    | average of Sales = 50000                       | no (equal, not greater) | drop   |
+| Dave, IT, 90000        | average of IT = (90000+70000)/2=80000          | yes                   | **keep** |
+| Eve, IT, 70000         | average of IT = 80000                          | no                    | drop     |
+
+**Result:**
+
+| name  | dept  | salary |
+| ----- | ----- | ------ |
+| Alice | Sales | 60000  |
+| Dave  | IT    | 90000  |
 
 ```
-   take one outer row  --->  give its dept_id to the inner query
+   take one outer row  --->  give its dept to the inner query
           ^                              |
           |                              v
       next row  <--- keep or drop <--- inner query returns that
@@ -3000,19 +2954,17 @@ The same table is used twice, so it needs two names. Read them like this:
 **1. Compare a row with its own group.** That was the example above. Another one is the top earner of each department:
 
 ```sql
-SELECT e.dept_id, e.name, e.salary
+SELECT e.dept, e.name, e.salary
 FROM employees e
 WHERE e.salary = (SELECT MAX(x.salary)
                   FROM employees x
-                  WHERE x.dept_id = e.dept_id);
+                  WHERE x.dept = e.dept);
 ```
 
-| dept_id | name        | salary |
-| ------- | ----------- | ------ |
-| 1       | Asha Rao    | 250000 |
-| 2       | Priya Nair  | 150000 |
-| 3       | Kiran Das   | 110000 |
-| 4       | Rohan Joshi | 85000  |
+| dept  | name  | salary |
+| ----- | ----- | ------ |
+| Sales | Alice | 60000  |
+| IT    | Dave  | 90000  |
 
 **2. Check whether a match exists.** The `EXISTS` and `NOT EXISTS` queries in 12.4 are correlated: `o.customer_id = c.customer_id` uses the outer customer.
 
