@@ -2926,13 +2926,13 @@ The same table is used twice, so it needs two names. Read them like this:
 
 #### How it runs, row by row
 
-| Outer row (`e`)        | Inner query finds                             | Is the salary higher? | Result   |
-| ---------------------- | --------------------------------------------- | --------------------- | -------- |
-| Alice, Sales, 60000    | average of Sales = (60000+40000+50000)/3=50000 | yes                   | **keep** |
-| Bob, Sales, 40000      | average of Sales = 50000                       | no                    | drop     |
-| Carol, Sales, 50000    | average of Sales = 50000                       | no (equal, not greater) | drop   |
-| Dave, IT, 90000        | average of IT = (90000+70000)/2=80000          | yes                   | **keep** |
-| Eve, IT, 70000         | average of IT = 80000                          | no                    | drop     |
+| Outer row (`e`)     | Inner query finds                              | Is the salary higher?   | Result   |
+| ------------------- | ---------------------------------------------- | ----------------------- | -------- |
+| Alice, Sales, 60000 | average of Sales = (60000+40000+50000)/3=50000 | yes                     | **keep** |
+| Bob, Sales, 40000   | average of Sales = 50000                       | no                      | drop     |
+| Carol, Sales, 50000 | average of Sales = 50000                       | no (equal, not greater) | drop     |
+| Dave, IT, 90000     | average of IT = (90000+70000)/2=80000          | yes                     | **keep** |
+| Eve, IT, 70000      | average of IT = 80000                          | no                      | drop     |
 
 **Result:**
 
@@ -3677,7 +3677,7 @@ CREATE TABLE products (x INTEGER);                          -- Error: table prod
 
 ### 14.8 Views: a saved query
 
-A **view** stores the **query**, not the data. Every time you select from it, the query runs again, so the numbers are always current.
+A **view** is a saved query with a name. It doesn't store any data itself — it's like a shortcut to a SELECT query you use often.
 
 ```sql
 CREATE VIEW dept_pay AS
@@ -3719,8 +3719,7 @@ Things to notice:
 
 Why use views?
 
-- **Reuse:** write a long join once, select from it everywhere.
-- **Simplicity:** analysts query `dept_pay` without knowing the joins.
+- **Reuse:** write a long join once, select from it everywhere. It runs the full query behind the scenes and gives you fresh results every time.
 - **Security:** give someone access to a view that hides the salary column, not to the whole table.
 
 (A **materialized view**, in PostgreSQL and Oracle, does store the result, so it's fast but must be refreshed. A normal view is always live.)
